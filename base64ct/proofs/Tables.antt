@@ -1,0 +1,129 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The crate's arithmetic on one character gives the alphabet's tables. A value has only 64 cases and a character
+-- 256, so the proof checker tries each of them.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.base64ct.specs use
+    add16, bcrypt_sym, bcrypt_value, below, crypt_sym, crypt_value, letters_first, letters_first_value, over, passes,
+    same, sub16, wide, within
+from native.Bool use eqb
+from std.Bool use true
+from std.Path use refl, ◌≡◌
+
+-- ---- What the code computes
+
+-- The four steps of RFC 4648's alphabet and the two like it, with the offsets of the last two.
+abbrev pub letters_enc : (o62 o63 v : ℕ) → ℕ
+letters_enc o62 o63 v =
+    add16 (add16 (add16 (add16 (v + 65) (over 25 v 6)) (over 51 v 65461)) (over 61 v o62)) (over 62 v o63) % 256
+
+-- One step that looks at the character so far.
+abbrev pub onward : (threshold offset d : ℕ) → ℕ
+onward threshold offset d = add16 d (over threshold d offset)
+
+abbrev pub bcrypt_enc : ℕ → ℕ
+bcrypt_enc v = onward 122 65461 (onward 90 6 (onward 47 17 (v + 46))) % 256
+
+abbrev pub crypt_enc : ℕ → ℕ
+crypt_enc v = onward 90 6 (onward 57 7 (v + 46)) % 256
+
+-- The ranges and the two single characters of the letters-first alphabets.
+abbrev pub letters_dec : (c62 c63 s : ℕ) → ℕ
+letters_dec c62 c63 s =
+    add16
+      (add16
+        (add16 (add16 (add16 65535 (within s 64 91 (add16 s 65472))) (within s 96 123 (add16 s 65466)))
+          (within s 47 58 (add16 s 5)))
+        (within s (c62 - 1) (c62 + 1) 63))
+      (within s (c63 - 1) (c63 + 1) 64)
+
+abbrev pub bcrypt_dec : ℕ → ℕ
+bcrypt_dec s =
+    add16
+      (add16 (add16 (add16 65535 (within s 45 48 (add16 s 65491))) (within s 64 91 (add16 s 65474)))
+        (within s 96 123 (add16 s 65468)))
+      (within s 47 58 (add16 s 7))
+
+abbrev pub crypt_dec : ℕ → ℕ
+crypt_dec s =
+    add16 (add16 (add16 65535 (within s 45 58 (add16 s 65491))) (within s 64 91 (add16 s 65484)))
+      (within s 96 123 (add16 s 65478))
+
+-- ---- The tables
+
+standard-enc-table : below 64 (λ v. eqb (letters_enc 65521 3 v) (letters_first 43 47 v)) ≡ true
+unfolding letters_first over sub16 add16
+standard-enc-table = refl
+
+url-enc-table : below 64 (λ v. eqb (letters_enc 65523 49 v) (letters_first 45 95 v)) ≡ true
+unfolding letters_first over sub16 add16
+url-enc-table = refl
+
+pbkdf2-enc-table : below 64 (λ v. eqb (letters_enc 65524 0 v) (letters_first 46 47 v)) ≡ true
+unfolding letters_first over sub16 add16
+pbkdf2-enc-table = refl
+
+bcrypt-enc-table : below 64 (λ v. eqb (bcrypt_enc v) (bcrypt_sym v)) ≡ true
+unfolding bcrypt_sym over sub16 add16
+bcrypt-enc-table = refl
+
+crypt-enc-table : below 64 (λ v. eqb (crypt_enc v) (crypt_sym v)) ≡ true
+unfolding crypt_sym over sub16 add16
+crypt-enc-table = refl
+
+standard-dec-table : below 256 (λ s. eqb (letters_dec 43 47 s) (wide (letters_first_value 43 47 s))) ≡ true
+unfolding letters_first_value within sub16 add16
+standard-dec-table = refl
+
+url-dec-table : below 256 (λ s. eqb (letters_dec 45 95 s) (wide (letters_first_value 45 95 s))) ≡ true
+unfolding letters_first_value within sub16 add16
+url-dec-table = refl
+
+pbkdf2-dec-table : below 256 (λ s. eqb (letters_dec 46 47 s) (wide (letters_first_value 46 47 s))) ≡ true
+unfolding letters_first_value within sub16 add16
+pbkdf2-dec-table = refl
+
+bcrypt-dec-table : below 256 (λ s. eqb (bcrypt_dec s) (wide (bcrypt_value s))) ≡ true
+unfolding bcrypt_value within sub16 add16
+bcrypt-dec-table = refl
+
+crypt-dec-table : below 256 (λ s. eqb (crypt_dec s) (wide (crypt_value s))) ≡ true
+unfolding crypt_value within sub16 add16
+crypt-dec-table = refl
+
+-- ---- What they give
+
+pub standard-enc : (v : ℕ) → v < 64 → letters_enc 65521 3 v ≡ letters_first 43 47 v
+standard-enc v small = same _ _ (passes 64 (λ v. eqb (letters_enc 65521 3 v) (letters_first 43 47 v)) standard-enc-table v small)
+
+pub url-enc : (v : ℕ) → v < 64 → letters_enc 65523 49 v ≡ letters_first 45 95 v
+url-enc v small = same _ _ (passes 64 (λ v. eqb (letters_enc 65523 49 v) (letters_first 45 95 v)) url-enc-table v small)
+
+pub pbkdf2-enc : (v : ℕ) → v < 64 → letters_enc 65524 0 v ≡ letters_first 46 47 v
+pbkdf2-enc v small = same _ _ (passes 64 (λ v. eqb (letters_enc 65524 0 v) (letters_first 46 47 v)) pbkdf2-enc-table v small)
+
+pub bcrypt-enc : (v : ℕ) → v < 64 → bcrypt_enc v ≡ bcrypt_sym v
+bcrypt-enc v small = same _ _ (passes 64 (λ v. eqb (bcrypt_enc v) (bcrypt_sym v)) bcrypt-enc-table v small)
+
+pub crypt-enc : (v : ℕ) → v < 64 → crypt_enc v ≡ crypt_sym v
+crypt-enc v small = same _ _ (passes 64 (λ v. eqb (crypt_enc v) (crypt_sym v)) crypt-enc-table v small)
+
+pub standard-dec : (s : ℕ) → s < 256 → letters_dec 43 47 s ≡ wide (letters_first_value 43 47 s)
+standard-dec s small =
+    same _ _ (passes 256 (λ s. eqb (letters_dec 43 47 s) (wide (letters_first_value 43 47 s))) standard-dec-table s small)
+
+pub url-dec : (s : ℕ) → s < 256 → letters_dec 45 95 s ≡ wide (letters_first_value 45 95 s)
+url-dec s small =
+    same _ _ (passes 256 (λ s. eqb (letters_dec 45 95 s) (wide (letters_first_value 45 95 s))) url-dec-table s small)
+
+pub pbkdf2-dec : (s : ℕ) → s < 256 → letters_dec 46 47 s ≡ wide (letters_first_value 46 47 s)
+pbkdf2-dec s small =
+    same _ _ (passes 256 (λ s. eqb (letters_dec 46 47 s) (wide (letters_first_value 46 47 s))) pbkdf2-dec-table s small)
+
+pub bcrypt-dec : (s : ℕ) → s < 256 → bcrypt_dec s ≡ wide (bcrypt_value s)
+bcrypt-dec s small = same _ _ (passes 256 (λ s. eqb (bcrypt_dec s) (wide (bcrypt_value s))) bcrypt-dec-table s small)
+
+pub crypt-dec : (s : ℕ) → s < 256 → crypt_dec s ≡ wide (crypt_value s)
+crypt-dec s small = same _ _ (passes 256 (λ s. eqb (crypt_dec s) (wide (crypt_value s))) crypt-dec-table s small)

@@ -1,0 +1,104 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Base64 text, with the interface of the Rust crate `base64ct` 1.8.
+//!
+//! As in the crate, no branch and no table lookup depends on the bytes or the characters, only on their number and
+//! on whether a text was accepted. `Decoder` is the one exception: as in the crate, it finds where lines end by
+//! testing characters for `\r` and `\n`. That is the crate's aim, "best effort" constant time, and nothing here
+//! proves it: the proofs are about the results only.
+//!
+//! `specs/Rfc.antt` says what the text of some bytes is, and what a text decodes to or why it doesn't. The contracts
+//! say that each function here gives exactly that, and `specs/Lemmas` has what follows for callers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod alphabet;
+mod decoder;
+mod encoder;
+mod encoding;
+mod line_ending;
+
+pub use crate::alphabet::{
+    Base64, Base64Bcrypt, Base64Crypt, Base64Pbkdf2, Base64ShaCrypt, Base64Unpadded, Base64Url, Base64UrlUnpadded,
+};
+pub use crate::decoder::Decoder;
+pub use crate::encoder::Encoder;
+pub use crate::encoding::Encoding;
+pub use crate::line_ending::LineEnding;
+
+use std::fmt;
+use std::marker::Model;
+
+/// Why a text can't be decoded, or a slice can't be filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The text isn't one that the encoding writes.
+    InvalidEncoding,
+    /// The slice is too short, or a number is too large.
+    InvalidLength,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Error::InvalidEncoding => f.write_str("invalid Base64 encoding"),
+            Error::InvalidLength => f.write_str("invalid Base64 length"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A slice that is too short: the error of `encode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct InvalidLengthError;
+
+/// A contract sees nothing in it.
+impl Model for InvalidLengthError {
+    ghost Value = { ⊤ };
+    ghost InvalidLengthError = { tt };
+}
+
+impl fmt::Display for InvalidLengthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid Base64 length")
+    }
+}
+
+impl std::error::Error for InvalidLengthError {}
+
+/// A text that the encoding doesn't write: the error of `decode_in_place`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Drop)]
+pub struct InvalidEncodingError;
+
+/// A contract sees nothing in it.
+impl Model for InvalidEncodingError {
+    ghost Value = { ⊤ };
+    ghost InvalidEncodingError = { tt };
+}
+
+impl fmt::Display for InvalidEncodingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid Base64 encoding")
+    }
+}
+
+impl std::error::Error for InvalidEncodingError {}
+
+impl From<InvalidEncodingError> for Error {
+    #[inline]
+    fn from(_: InvalidEncodingError) -> Error
+    {
+        Error::InvalidEncoding
+    }
+}
+
+impl From<InvalidLengthError> for Error {
+    #[inline]
+    fn from(_: InvalidLengthError) -> Error
+    {
+        Error::InvalidLength
+    }
+}

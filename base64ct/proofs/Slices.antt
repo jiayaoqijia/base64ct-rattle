@@ -1,0 +1,75 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A slice that is filled from its start. `put-one` is base16ct-rattle's.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
+from native.List use
+    drop, drop-append, drop-drop, drop_left, drop_of_length-le, get_elem?, length, length-append, length-drop,
+    length-take_of_le, set, set-eq-take-append-cons-drop, take, take-append-drop, take_left
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `new` has `more` at `n`, where `now` was filled up to there.
+pub fill : (done more old now new : List ℕ) (n k : ℕ)
+    → length done ≡ n
+    → now ≡ done ++ drop n old
+    → new ≡ take n now ++ more ++ drop (n + k) now
+    → new ≡ done ++ more ++ drop (n + k) old
+fill done more old now new n k size is written =
+    let front : take n now ≡ done =
+      ap (take n) is ∙ ap (λ m. take m (done ++ drop n old)) (sym size) ∙ take_left done (drop n old) in
+    let e1 : drop (n + k) (done ++ drop n old) ≡ drop (n + k) done ++ drop (n + k - length done) (drop n old) =
+      drop-append (n + k) done (drop n old) in
+    let e2 : drop (n + k) done ≡ [] = drop_of_length-le done (omega size) in
+    let e3 : n + k - length done ≡ k = omega size in
+    let back : drop (n + k) now ≡ drop (n + k) old =
+      ap (drop (n + k)) is ∙ e1
+      ∙ ap (λ it. it ++ drop (n + k - length done) (drop n old)) e2
+      ∙ ap (λ m. drop m (drop n old)) e3
+      ∙ drop-drop k n old in
+    written ∙ ap (λ it. it ++ more ++ drop (n + k) now) front ∙ ap (λ it. done ++ more ++ it) back
+
+pub put-one : (done old now : List ℕ) (x n : ℕ)
+    → length done ≡ n
+    → n < length old
+    → now ≡ done ++ drop n old
+    → set now n x ≡ (done ++ [ x ]) ++ drop (n + 1) old
+put-one done old now x n size fits is =
+    let long : n < length now =
+      rw (is, length-append done (drop n old), length-drop n old, size) omega in
+    let next : suc n ≡ n + 1 = omega in
+    let written : set now n x ≡ take n now ++ [ x ] ++ drop (n + 1) now =
+      set-eq-take-append-cons-drop now n x long ∙ ap (λ m. take n now ++ x ∷ drop m now) next
+      ∙ sym (append_assoc (take n now) [ x ] (drop (n + 1) now)) in
+    fill done [ x ] old now (set now n x) n 1 size is written
+
+-- Nothing is written yet.
+take-zero : (l : List ℕ) → take 0 l ≡ []
+unfolding take
+take-zero l = refl
+
+pub put-init : (old : List ℕ) (at : ℕ) (g : List ℕ) → old ≡ take at old ++ take 0 g ++ drop (at + 0) old
+put-init old at g =
+    let z : at + 0 ≡ at = omega in
+    sym (take-append-drop at old)
+    ∙ ap (λ m. take at old ++ drop m old) (sym z)
+    ∙ ap (λ it. it ++ drop (at + 0) old) (sym (append-nil (take at old)) ∙ ap (λ it. take at old ++ it) (sym (take-zero g)))
+
+-- One more character of the group.
+pub put-step : (old now g : List ℕ) (at k x : ℕ)
+    → at + k < length old
+    → get_elem? g k ≡ some x
+    → now ≡ take at old ++ take k g ++ drop (at + k) old
+    → set now (at + k) x ≡ take at old ++ take (k + 1) g ++ drop (at + k + 1) old
+put-step old now g at k x room found is =
+    let below : k < length g = at_bound g k found in
+    let s1 : length (take at old) ≡ at = length-take_of_le at old (omega room) in
+    let s2 : length (take k g) ≡ k = length-take_of_le k g (omega below) in
+    let size : length (take at old ++ take k g) ≡ at + k =
+      length-append (take at old) (take k g) ∙ ap (λ m. m + length (take k g)) s1 ∙ ap (λ m. at + m) s2 in
+    put-one (take at old ++ take k g) old now x (at + k) size room is
+    ∙ ap (λ it. it ++ drop (at + k + 1) old)
+        (append_assoc (take at old) (take k g) [ x ] ∙ ap (λ it. take at old ++ it) (sym (take_next g k found)))

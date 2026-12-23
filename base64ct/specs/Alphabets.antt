@@ -1,0 +1,269 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The alphabets of the crate, and the proofs of their laws. A value has only 64 cases and a character 256, so the
+-- proof checker tries each of them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.base64ct.specs.Rfc use Alphabet
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `lo ≤ c ≤ hi`.
+abbrev pub inside : (lo hi c : ℕ) → Bool
+inside lo hi c = leb lo c && leb c hi
+
+-- ---- The tables
+
+-- `A` to `Z`, `a` to `z`, `0` to `9`, and then two more: `+` and `/` for RFC 4648's Base64, `-` and `_` for its
+-- URL-safe one, `.` and `/` for PBKDF2.
+unfoldable pub letters_first : (c62 c63 v : ℕ) → ℕ
+letters_first c62 c63 v =
+    cond (ltb v 26) (65 + v) (cond (ltb v 52) (71 + v) (cond (ltb v 62) (v - 4) (cond (eqb v 62) c62 c63)))
+
+unfoldable pub letters_first_value : (c62 c63 c : ℕ) → ℕ
+letters_first_value c62 c63 c =
+    cond (inside 65 90 c) (c - 65)
+      (cond (inside 97 122 c) (c - 71)
+        (cond (inside 48 57 c) (c + 4) (cond (eqb c c62) 62 (cond (eqb c c63) 63 64))))
+
+-- bcrypt's: `.`, `/`, `A` to `Z`, `a` to `z`, `0` to `9`.
+unfoldable pub bcrypt_sym : ℕ → ℕ
+bcrypt_sym v = cond (ltb v 2) (46 + v) (cond (ltb v 28) (63 + v) (cond (ltb v 54) (69 + v) (v - 6)))
+
+unfoldable pub bcrypt_value : ℕ → ℕ
+bcrypt_value c =
+    cond (inside 46 47 c) (c - 46)
+      (cond (inside 65 90 c) (c - 63) (cond (inside 97 122 c) (c - 69) (cond (inside 48 57 c) (c + 6) 64)))
+
+-- crypt(3)'s: `.`, `/`, `0` to `9`, `A` to `Z`, `a` to `z`.
+unfoldable pub crypt_sym : ℕ → ℕ
+crypt_sym v = cond (ltb v 12) (46 + v) (cond (ltb v 38) (53 + v) (59 + v))
+
+unfoldable pub crypt_value : ℕ → ℕ
+crypt_value c = cond (inside 46 57 c) (c - 46) (cond (inside 65 90 c) (c - 53) (cond (inside 97 122 c) (c - 59) 64))
+
+-- ---- Trying each value
+
+-- Every number below `n` passes the test.
+abbrev pub below : ℕ → (ℕ → Bool) → Bool
+below zero f = true
+below (suc n) f = f n && below n f
+
+pub and-left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and-left true b _ = refl
+and-left false b e = absurd (cc only e)
+
+pub and-right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and-right true b e = e
+and-right false b e = absurd (cc only e)
+
+pub passes : (n : ℕ) (f : ℕ → Bool) → below n f ≡ true → (k : ℕ) → k < n → f k ≡ true
+passes zero f _ k small = absurd omega
+passes (suc n) f all k small =
+    let cases : (k ≡ n) ⊎ (k < n) = omega in
+    elim cases [
+      | inl same ↦ ap f same ∙ and-left (f n) (below n f) all
+      | inr less ↦ passes n f (and-right (f n) (below n f) all) k less
+    ]
+
+pub same : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same a b e = (eqb-eq-true_iff a b).0 e
+
+-- What the value of the symbol of each value has to be.
+abbrev pub forth : (sym value : ℕ → ℕ) → ℕ → Bool
+forth sym value v = eqb (value (sym v)) v && ltb (sym v) 128
+
+-- And what the symbol of the value of each character has to be.
+abbrev pub back : (sym value : ℕ → ℕ) → ℕ → Bool
+back sym value c = cond (ltb (value c) 64) (eqb (sym (value c)) c) true
+
+pub forth-value : (sym value : ℕ → ℕ) → below 64 (forth sym value) ≡ true → (v : ℕ) → v < 64 → value (sym v) ≡ v
+forth-value sym value table v small =
+    same _ _ (and-left _ _ (passes 64 (forth sym value) table v small))
+
+pub forth-ascii : (sym value : ℕ → ℕ) → below 64 (forth sym value) ≡ true → (v : ℕ) → v < 64 → sym v < 128
+forth-ascii sym value table v small =
+    (ltb-eq-true_iff (sym v) 128).0 (and-right _ _ (passes 64 (forth sym value) table v small))
+
+pub back-sym : (sym value : ℕ → ℕ) → below 256 (back sym value) ≡ true
+    → (c : ℕ) → c < 256 → value c < 64 → sym (value c) ≡ c
+back-sym sym value table c small some =
+    let fact : back sym value c ≡ true = passes 256 (back sym value) table c small in
+    let yes : ltb (value c) 64 ≡ true = (ltb-eq-true_iff (value c) 64).1 some in
+    same _ _ (rw yes at fact)
+
+-- ---- The laws of each table
+
+pub letters-small : (c62 c63 c : ℕ) → letters_first_value c62 c63 c ≤ 64
+unfolding letters_first_value inside
+letters-small c62 c63 c = grind
+
+pub bcrypt-forth : below 64 (forth bcrypt_sym bcrypt_value) ≡ true
+unfolding bcrypt_sym bcrypt_value inside
+bcrypt-forth = refl
+
+pub bcrypt-back : below 256 (back bcrypt_sym bcrypt_value) ≡ true
+unfolding bcrypt_sym bcrypt_value inside
+bcrypt-back = refl
+
+pub bcrypt-small : (c : ℕ) → bcrypt_value c ≤ 64
+unfolding bcrypt_value inside
+bcrypt-small c = grind
+
+pub crypt-forth : below 64 (forth crypt_sym crypt_value) ≡ true
+unfolding crypt_sym crypt_value inside
+crypt-forth = refl
+
+pub crypt-back : below 256 (back crypt_sym crypt_value) ≡ true
+unfolding crypt_sym crypt_value inside
+crypt-back = refl
+
+pub crypt-small : (c : ℕ) → crypt_value c ≤ 64
+unfolding crypt_value inside
+crypt-small c = grind
+
+pub standard-forth : below 64 (forth (letters_first 43 47) (letters_first_value 43 47)) ≡ true
+unfolding letters_first letters_first_value inside
+standard-forth = refl
+
+pub standard-back : below 256 (back (letters_first 43 47) (letters_first_value 43 47)) ≡ true
+unfolding letters_first letters_first_value inside
+standard-back = refl
+
+pub url-forth : below 64 (forth (letters_first 45 95) (letters_first_value 45 95)) ≡ true
+unfolding letters_first letters_first_value inside
+url-forth = refl
+
+pub url-back : below 256 (back (letters_first 45 95) (letters_first_value 45 95)) ≡ true
+unfolding letters_first letters_first_value inside
+url-back = refl
+
+pub pbkdf2-forth : below 64 (forth (letters_first 46 47) (letters_first_value 46 47)) ≡ true
+unfolding letters_first letters_first_value inside
+pbkdf2-forth = refl
+
+pub pbkdf2-back : below 256 (back (letters_first 46 47) (letters_first_value 46 47)) ≡ true
+unfolding letters_first letters_first_value inside
+pbkdf2-back = refl
+
+pub standard-pad : letters_first_value 43 47 61 ≡ 64
+unfolding letters_first_value inside
+standard-pad = refl
+
+pub standard-a : letters_first_value 43 47 65 < 64
+unfolding letters_first_value inside
+standard-a = omega
+
+pub url-pad : letters_first_value 45 95 61 ≡ 64
+unfolding letters_first_value inside
+url-pad = refl
+
+pub url-a : letters_first_value 45 95 65 < 64
+unfolding letters_first_value inside
+url-a = omega
+
+pub pbkdf2-pad : letters_first_value 46 47 61 ≡ 64
+unfolding letters_first_value inside
+pbkdf2-pad = refl
+
+pub pbkdf2-a : letters_first_value 46 47 65 < 64
+unfolding letters_first_value inside
+pbkdf2-a = omega
+
+pub bcrypt-pad : bcrypt_value 61 ≡ 64
+unfolding bcrypt_value inside
+bcrypt-pad = refl
+
+pub bcrypt-a : bcrypt_value 65 < 64
+unfolding bcrypt_value inside
+bcrypt-a = omega
+
+pub crypt-pad : crypt_value 61 ≡ 64
+unfolding crypt_value inside
+crypt-pad = refl
+
+pub crypt-a : crypt_value 65 < 64
+unfolding crypt_value inside
+crypt-a = omega
+
+-- ---- The alphabets
+
+-- One of the letters-first alphabets.
+abbrev pub letters : (c62 c63 : ℕ) → (lsb padded : Bool)
+    → below 64 (forth (letters_first c62 c63) (letters_first_value c62 c63)) ≡ true
+    → below 256 (back (letters_first c62 c63) (letters_first_value c62 c63)) ≡ true
+    → letters_first_value c62 c63 61 ≡ 64 → letters_first_value c62 c63 65 < 64
+    → Alphabet
+letters c62 c63 lsb padded f b p a = record {
+  sym = letters_first c62 c63;
+  value = letters_first_value c62 c63;
+  lsb = lsb;
+  padded = padded;
+  value-sym = forth-value (letters_first c62 c63) (letters_first_value c62 c63) f;
+  sym-value = back-sym (letters_first c62 c63) (letters_first_value c62 c63) b;
+  value-small = letters-small c62 c63;
+  sym-ascii = forth-ascii (letters_first c62 c63) (letters_first_value c62 c63) f;
+  pad-is-none = p;
+  a-is-some = a;
+}
+
+-- `Base64`: RFC 4648, section 4, with padding.
+abbrev pub standard : Alphabet
+standard = letters 43 47 false true standard-forth standard-back standard-pad standard-a
+
+-- `Base64Unpadded`: the same without padding.
+abbrev pub standard_unpadded : Alphabet
+standard_unpadded = letters 43 47 false false standard-forth standard-back standard-pad standard-a
+
+-- `Base64Url`: RFC 4648, section 5, with padding.
+abbrev pub url : Alphabet
+url = letters 45 95 false true url-forth url-back url-pad url-a
+
+-- `Base64UrlUnpadded`: the same without padding.
+abbrev pub url_unpadded : Alphabet
+url_unpadded = letters 45 95 false false url-forth url-back url-pad url-a
+
+-- `Base64Pbkdf2`: PBKDF2's in the modular crypt format, without padding.
+abbrev pub pbkdf2 : Alphabet
+pbkdf2 = letters 46 47 false false pbkdf2-forth pbkdf2-back pbkdf2-pad pbkdf2-a
+
+-- `Base64Bcrypt`: bcrypt's, without padding.
+abbrev pub bcrypt : Alphabet
+bcrypt = record {
+  sym = bcrypt_sym;
+  value = bcrypt_value;
+  lsb = false;
+  padded = false;
+  value-sym = forth-value bcrypt_sym bcrypt_value bcrypt-forth;
+  sym-value = back-sym bcrypt_sym bcrypt_value bcrypt-back;
+  value-small = bcrypt-small;
+  sym-ascii = forth-ascii bcrypt_sym bcrypt_value bcrypt-forth;
+  pad-is-none = bcrypt-pad;
+  a-is-some = bcrypt-a;
+}
+
+-- A crypt(3) alphabet, without padding. `lsb` is for `Base64ShaCrypt`, and not for `Base64Crypt`.
+abbrev pub crypt_with : Bool → Alphabet
+crypt_with lsb = record {
+  sym = crypt_sym;
+  value = crypt_value;
+  lsb = lsb;
+  padded = false;
+  value-sym = forth-value crypt_sym crypt_value crypt-forth;
+  sym-value = back-sym crypt_sym crypt_value crypt-back;
+  value-small = crypt-small;
+  sym-ascii = forth-ascii crypt_sym crypt_value crypt-forth;
+  pad-is-none = crypt-pad;
+  a-is-some = crypt-a;
+}
+
+-- `Base64Crypt`: the high bits of each byte first, as in RFC 4648.
+abbrev pub crypt : Alphabet
+crypt = crypt_with false
+
+-- `Base64ShaCrypt`: the low bits first, as the crypt(3) of SHA-256 and SHA-512 writes its hashes.
+abbrev pub shacrypt : Alphabet
+shacrypt = crypt_with true

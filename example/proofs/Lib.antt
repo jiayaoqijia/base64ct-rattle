@@ -1,0 +1,61 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use round_trip-returns-goal
+from Rattle.base64ct.specs.Lemmas.Laws use each_byte, round-trip
+from Rattle.base64ct.specs use countable, decode, encode, encoded_len, standard
+from Rattle.base64ct.types use Error
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, Ok, Result, inl, inr
+from native.Bool use leb
+from native.List use drop, length, take, take_left
+from std.Bool use cond, true, ◌&&◌
+from std.List use List, ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- The text is read back as the bytes it was written from: `round-trip`.
+pub round_trip-returns {𝓁} : round_trip-returns-goal {𝓁}
+round_trip-returns known =
+    let S = known.args.secret.now in
+    let E = encode standard S in
+    let fits : (countable (length S) && leb (encoded_len true (length S)) (length known.args.text.old)) ≡ true =
+      grind (known.requires.0, known.requires.1) in
+    let wrote : (elim known.encode.result [ | Ok t ↦ t.now ≡ E | Err _ ↦ ⊥ ])
+                × (known.borrow-encode.new ≡ E ++ drop (encoded_len true (length S)) known.args.text.old) =
+      subst (λ b. cond b
+          ((elim known.encode.result [ | Ok t ↦ t.now ≡ E | Err _ ↦ ⊥ ])
+            × (known.borrow-encode.new ≡ E ++ drop (encoded_len true (length S)) known.args.text.old))
+          ((known.encode.result ≡ Err tt) × (known.borrow-encode.new ≡ known.args.text.old)))
+        fits known.encode.ensures.value in
+    let t-is : known.in-Ok.field-0.now ≡ E =
+      subst (λ r. elim r [ | Ok t ↦ t.now ≡ E | Err _ ↦ ⊥ ]) known.in-Ok.is wrote.0 in
+    let n-is : known.len-n.result ≡ length E = known.len-n.ensures.value ∙ ap length t-is in
+    let src-is : known.index.result.now ≡ E =
+      let p : known.index.result.now ≡ take known.len-n.result known.borrow-encode.new = known.index.ensures.value in
+      p ∙ ap (λ m. take m known.borrow-encode.new) n-is ∙ ap (take (length E)) wrote.1 ∙ take_left E _ in
+    let back = round-trip standard (length known.args.back.old) S (each_byte S known.ranges.secret-items) known.requires.2 in
+    let D = known.decode.ensures.value in
+    let tx : D.0 ≡ known.index.result.now = D.1 in
+    let room = length known.args.back.old in
+    let dec : decode standard room D.0 ≡ Ok S = ap (decode standard room) (tx ∙ src-is) ∙ back in
+    let got : (elim known.decode.result [ | Ok o ↦ o.now ≡ S | Err _ ↦ ⊥ ])
+              × (known.borrow-decode.new ≡ S ++ drop (length S) known.args.back.old) =
+      subst (λ r. elim r [
+          | Ok bytes ↦ (elim known.decode.result [ | Ok o ↦ o.now ≡ bytes | Err _ ↦ ⊥ ])
+                       × (known.borrow-decode.new ≡ bytes ++ drop (length bytes) known.args.back.old)
+          | Err error ↦ known.decode.result ≡ Err error
+        ]) dec D.2 in
+    elim known.match-decode.branch [
+      | inl w ↦
+          let o-is : w.in-Ok-decode.field-0.now ≡ S =
+            subst (λ r. elim r [ | Ok o ↦ o.now ≡ S | Err _ ↦ ⊥ ]) w.in-Ok-decode.is got.0 in
+          let n : w.len.result ≡ length S = w.len.ensures.value ∙ ap length o-is in
+          (rw (← n) w.value-is, ap (take (length S)) (known.end-back ∙ got.1) ∙ take_left S _)
+      | inr w ↦ absurd (subst (λ r. elim r [ | Ok o ↦ o.now ≡ S | Err _ ↦ ⊥ ]) w.in-Err-decode.is got.0)
+    ]

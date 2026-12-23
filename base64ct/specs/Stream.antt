@@ -1,0 +1,88 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `Encoder` writes: the text of the bytes it was given, in groups of four characters, with a line ending put
+-- into the group that would run past the end of a line, as the crate's `insert_newlines` does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base64ct.specs.Rfc use Alphabet, encode, ending_bytes
+from Rattle.base64ct.types use line_ending-LineEnding as LineEnding
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- The output slice, as far as it is written.
+pub record Cursor : Type 0 where
+  -- How long the output slice is.
+  pub room : ℕ
+  -- The text written so far, at its start.
+  pub text : List ℕ
+  -- Whether lines are wrapped, how long they are, and what ends them.
+  pub wrapped : Bool
+  pub width : ℕ
+  pub ending : List ℕ
+  -- How many characters the current line still takes.
+  pub left : ℕ
+
+-- A cursor from the fields of the code.
+abbrev pub cursor : (room : ℕ) (text : List ℕ) (wrapped : Bool) (width : ℕ) (ending : LineEnding) (left : ℕ) → Cursor
+cursor room text wrapped width ending left =
+    record { room = room; text = text; wrapped = wrapped; width = width; ending = ending_bytes ending; left = left }
+
+-- What a caller sees of an `Encoder`.
+pub record Writing : Type 0 where
+  -- What the output slice holds once the encoder is gone.
+  pub last : List ℕ
+  -- The bytes, fewer than three, that wait for a whole group.
+  pub pending : List ℕ
+  pub at : Cursor
+
+-- One group of characters after the text, and how many characters its line then takes; `None` if it doesn't fit.
+-- A group that runs past the end of the line gets the ending at that point, and then, as in the crate, needs one
+-- byte more than it fills.
+abbrev pub group_out : Cursor → List ℕ → Option (List ℕ × ℕ)
+group_out c g =
+    cond (not c.wrapped)
+      (cond (leb (length c.text + length g) c.room) (Some (g, c.left)) None)
+      (cond (leb (length g) c.left)
+        (cond (leb (length c.text + length g) c.room) (Some (g, c.left - length g)) None)
+        (cond (ltb (length c.text + length g + length c.ending) c.room)
+          (Some (take c.left g ++ c.ending ++ drop c.left g, c.width - (length g - c.left)))
+          None))
+
+abbrev pub after_group : Cursor → Option (List ℕ × ℕ) → Option Cursor
+after_group c None = None
+after_group c (Some p) = Some (record c { text = c.text ++ p.0; left = p.1 })
+
+abbrev pub put_group : Cursor → List ℕ → Option Cursor
+put_group c g = after_group c (group_out c g)
+
+-- The characters after the text, four at a time.
+abbrev pub put_text : Cursor → List ℕ → Option Cursor
+put_text c [] = Some c
+put_text c (c0 ∷ []) = put_group c [ c0 ]
+put_text c (c0 ∷ c1 ∷ []) = put_group c [ c0, c1 ]
+put_text c (c0 ∷ c1 ∷ c2 ∷ []) = put_group c [ c0, c1, c2 ]
+put_text c (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) = elim (put_group c [ c0, c1, c2, c3 ]) [ None ↦ None | Some d ↦ put_text d rest ]
+
+-- How many bytes of these go into whole groups of three.
+abbrev pub whole : List ℕ → ℕ
+whole bytes = length bytes / 3 * 3
+
+abbrev pub waiting : List ℕ → List ℕ → Option Cursor → Option Writing
+waiting last rest None = None
+waiting last rest (Some c) = Some (record { last = last; pending = rest; at = c })
+
+-- What `encode` makes of more bytes: the text of every whole group of three that they and the bytes waiting make,
+-- with the rest left waiting; `None` if it doesn't fit.
+abbrev pub pushed : Alphabet → Writing → List ℕ → Option Writing
+pushed a s input =
+    waiting s.last (drop (whole (s.pending ++ input)) (s.pending ++ input))
+      (put_text s.at (encode a (take (whole (s.pending ++ input)) (s.pending ++ input))))
+
+-- What `finish` makes: the whole text, with that of the bytes waiting; `None` if it doesn't fit.
+abbrev pub finished : Alphabet → Writing → Option Cursor
+finished a s = put_text s.at (encode a s.pending)

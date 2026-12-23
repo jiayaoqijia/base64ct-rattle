@@ -1,0 +1,8 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions, for callers and for other projects. `Laws` has `round-trip`,
+-- `round-trip-in-place` and `only-encodings`.
+
+pub mod Laws
+pub from Laws use *

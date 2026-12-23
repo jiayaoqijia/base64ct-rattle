@@ -1,0 +1,77 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes and reads Base64, also in lines as PEM has it, and proves something about a function that does.
+
+#![targets("x86_64-linux")]
+
+use base64ct::{Base64, Base64Unpadded, Base64Url, Decoder, Encoder, Encoding, Error, LineEnding};
+
+ghost { from native.List use take };
+ghost { from Rattle.base64ct.specs use countable, encoded_len };
+
+/// Writes `secret` as Base64 into `text`, reads that text back into `back`, and gives how many bytes came back. The
+/// contract says that the bytes that come back are always `secret` itself, whatever they are, when the slices are
+/// long enough: the round trip that `round-trip` in the library's `specs/Lemmas` proves.
+#[total]
+pub fn round_trip(secret: &[u8], text: &mut [u8], back: &mut [u8]) -> Result<usize, Error>
+    requires {
+        (countable (length secret.now) ≡ true) × (encoded_len true (length secret.now) ≤ length text.old)
+        × (length secret.now ≤ length back.old)
+    }
+    ensures { (result ≡ Ok (length secret.now)) × (take (length secret.now) back.new ≡ secret.now) }
+{
+    let n = match Base64::encode(secret, text) {
+        Ok(written) => written.len(),
+        Err(_) => return Err(Error::InvalidLength),
+    };
+    match Base64::decode(&text[..n], back) {
+        Ok(bytes) => Ok(bytes.len()),
+        Err(error) => Err(error),
+    }
+}
+
+#[unconfined]
+fn main() {
+    let raw = b"\x00\xffhello, world";
+    let mut buf = [0u8; 64];
+
+    assert!(Base64::encode(raw, &mut buf) == Ok("AP9oZWxsbywgd29ybGQ="));
+    assert!(Base64Unpadded::encode_string(raw) == "AP9oZWxsbywgd29ybGQ");
+    assert!(Base64Url::encode_string(b"\xfb\xff") == "-_8=");
+    assert!(Base64::decode("AP9oZWxsbywgd29ybGQ=", &mut buf) == Ok(&raw[..]));
+    assert!(Base64::decode("AP9oZWxsbywgd29ybGR=", &mut buf) == Err(Error::InvalidEncoding));
+    assert!(Base64::decode("AP9oZWxsbywgd29ybGQ", &mut buf) == Err(Error::InvalidEncoding));
+    assert!(Base64::decode("AP9oZWxsbywgd29ybGQ=", &mut buf[..3]) == Err(Error::InvalidLength));
+
+    let mut back = [0u8; 16];
+    match round_trip(raw, &mut buf, &mut back) {
+        Ok(n) => println!("round trip: {} bytes", n),
+        Err(error) => println!("round trip: {}", error),
+    }
+
+    // PEM: lines of 64 characters.
+    let key = [7u8; 100];
+    let mut pem = [0u8; 160];
+    let mut encoder = match Encoder::<Base64>::new_wrapped(&mut pem, 64, LineEnding::LF) {
+        Ok(encoder) => encoder,
+        Err(_) => return,
+    };
+    let _ = encoder.encode(&key[..40]);
+    let _ = encoder.encode(&key[40..]);
+    let text = match encoder.finish() {
+        Ok(text) => text,
+        Err(_) => return,
+    };
+    println!("{}", text);
+
+    let mut decoder = match Decoder::<Base64>::new_wrapped(text.as_bytes(), 64) {
+        Ok(decoder) => decoder,
+        Err(_) => return,
+    };
+    let mut read: Vec<u8> = Vec::new();
+    match decoder.decode_to_end(&mut read) {
+        Ok(bytes) => println!("read back {} bytes, the same: {}", bytes.len(), bytes == &key[..]),
+        Err(error) => println!("{}", error),
+    }
+}

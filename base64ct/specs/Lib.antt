@@ -1,0 +1,13 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Rfc` defines Base64, `Alphabets` the alphabets of the crate, and `Lemmas` proves what follows for callers.
+
+pub mod Rfc
+pub mod Alphabets
+pub mod Lemmas
+pub mod Stream
+unfoldable pub from Rfc use *
+unfoldable pub from Alphabets use *
+unfoldable pub from Stream use *
+pub from Lemmas use *

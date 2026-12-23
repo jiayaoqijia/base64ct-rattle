@@ -1,0 +1,324 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The alphabets of the crate, each with its arithmetic for one character. As in the crate, there is no table and no
+//! branch on the value or the character: a character is found by adding a few masked offsets, and a value by adding
+//! the offsets of the ranges that the character lies in.
+//!
+//! The crate computes in `i16`, and here the same bits are computed in `u16` with wrapping arithmetic. Its shift right
+//! by 8 is arithmetic and this one isn't, and the masked numbers are below 256 or only their low byte is kept, so the
+//! results are the same. `proofs/Tables.antt` checks every value and every character.
+
+use crate::encoding::Encoding;
+
+/// `((threshold - x) >> 8) & offset`: the offset if `x` is above the threshold, and 0 otherwise.
+#[inline(always)]
+fn over(threshold: u16, x: u16, offset: u16) -> u16
+    ensures { result ≡ specs.over threshold x offset }
+{
+    (threshold.wrapping_sub(x) >> 8) & offset
+}
+
+/// `(((start - src) & (src - end)) >> 8) & mask`: the mask if `start < src < end`, and 0 otherwise.
+#[inline(always)]
+fn within(src: u16, start: u16, end: u16, mask: u16) -> u16
+    ensures { result ≡ specs.within src start end mask }
+{
+    ((start.wrapping_sub(src) & src.wrapping_sub(end)) >> 8) & mask
+}
+
+/// The crate's `DecodeStep::Range(lo..=hi, offset)`: `src + offset` if `lo ≤ src ≤ hi`, and 0 otherwise.
+#[inline(always)]
+fn range(src: u16, lo: u16, hi: u16, offset: u16) -> u16
+    requires { 0 < lo × hi < 65535 }
+    ensures { result ≡ specs.within src (lo - 1) (hi + 1) (specs.add16 src offset) }
+{
+    within(src, lo - 1, hi + 1, src.wrapping_add(offset))
+}
+
+/// The crate's `DecodeStep::Eq(value, offset)`: `offset` if `src` is `value`, and 0 otherwise.
+#[inline(always)]
+fn equal(src: u16, value: u16, offset: u16) -> u16
+    requires { 0 < value × value < 65535 }
+    ensures { result ≡ specs.within src (value - 1) (value + 1) offset }
+{
+    within(src, value - 1, value + 1, offset)
+}
+
+/// The low byte.
+#[inline(always)]
+fn low(x: u16) -> u8
+    ensures { result ≡ x % 256 }
+{
+    (x & 0xff) as u8
+}
+
+// ---- RFC 4648's alphabet and the two like it
+
+/// `A` to `Z`, `a` to `z`, `0` to `9`, `+`, `/`.
+#[inline(always)]
+fn encode_standard(src: u16) -> u8
+    requires { src < 64 }
+    ensures { result ≡ specs.letters_first 43 47 src }
+{
+    let mut diff = src + 0x41;
+    diff = diff.wrapping_add(over(25, src, 6));
+    diff = diff.wrapping_add(over(51, src, 0xffb5));
+    diff = diff.wrapping_add(over(61, src, 0xfff1));
+    diff = diff.wrapping_add(over(62, src, 3));
+    low(diff)
+}
+
+#[inline(always)]
+fn decode_standard(src: u8) -> u16
+    ensures { result ≡ specs.wide (specs.letters_first_value 43 47 src) }
+{
+    let s = src as u16;
+    let mut ret: u16 = 0xffff;
+    ret = ret.wrapping_add(range(s, 0x41, 0x5a, 0xffc0));
+    ret = ret.wrapping_add(range(s, 0x61, 0x7a, 0xffba));
+    ret = ret.wrapping_add(range(s, 0x30, 0x39, 5));
+    ret = ret.wrapping_add(equal(s, 0x2b, 63));
+    ret = ret.wrapping_add(equal(s, 0x2f, 64));
+    ret
+}
+
+/// `A` to `Z`, `a` to `z`, `0` to `9`, `-`, `_`.
+#[inline(always)]
+fn encode_url(src: u16) -> u8
+    requires { src < 64 }
+    ensures { result ≡ specs.letters_first 45 95 src }
+{
+    let mut diff = src + 0x41;
+    diff = diff.wrapping_add(over(25, src, 6));
+    diff = diff.wrapping_add(over(51, src, 0xffb5));
+    diff = diff.wrapping_add(over(61, src, 0xfff3));
+    diff = diff.wrapping_add(over(62, src, 49));
+    low(diff)
+}
+
+#[inline(always)]
+fn decode_url(src: u8) -> u16
+    ensures { result ≡ specs.wide (specs.letters_first_value 45 95 src) }
+{
+    let s = src as u16;
+    let mut ret: u16 = 0xffff;
+    ret = ret.wrapping_add(range(s, 0x41, 0x5a, 0xffc0));
+    ret = ret.wrapping_add(range(s, 0x61, 0x7a, 0xffba));
+    ret = ret.wrapping_add(range(s, 0x30, 0x39, 5));
+    ret = ret.wrapping_add(equal(s, 0x2d, 63));
+    ret = ret.wrapping_add(equal(s, 0x5f, 64));
+    ret
+}
+
+/// `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `/`.
+#[inline(always)]
+fn encode_pbkdf2(src: u16) -> u8
+    requires { src < 64 }
+    ensures { result ≡ specs.letters_first 46 47 src }
+{
+    let mut diff = src + 0x41;
+    diff = diff.wrapping_add(over(25, src, 6));
+    diff = diff.wrapping_add(over(51, src, 0xffb5));
+    diff = diff.wrapping_add(over(61, src, 0xfff4));
+    diff = diff.wrapping_add(over(62, src, 0));
+    low(diff)
+}
+
+#[inline(always)]
+fn decode_pbkdf2(src: u8) -> u16
+    ensures { result ≡ specs.wide (specs.letters_first_value 46 47 src) }
+{
+    let s = src as u16;
+    let mut ret: u16 = 0xffff;
+    ret = ret.wrapping_add(range(s, 0x41, 0x5a, 0xffc0));
+    ret = ret.wrapping_add(range(s, 0x61, 0x7a, 0xffba));
+    ret = ret.wrapping_add(range(s, 0x30, 0x39, 5));
+    ret = ret.wrapping_add(equal(s, 0x2e, 63));
+    ret = ret.wrapping_add(equal(s, 0x2f, 64));
+    ret
+}
+
+// ---- bcrypt and crypt(3)
+
+/// `.`, `/`, `A` to `Z`, `a` to `z`, `0` to `9`.
+#[inline(always)]
+fn encode_bcrypt(src: u16) -> u8
+    requires { src < 64 }
+    ensures { result ≡ specs.bcrypt_sym src }
+{
+    let mut diff = src + 0x2e;
+    diff = diff.wrapping_add(over(0x2f, diff, 17));
+    diff = diff.wrapping_add(over(0x5a, diff, 6));
+    diff = diff.wrapping_add(over(0x7a, diff, 0xffb5));
+    low(diff)
+}
+
+#[inline(always)]
+fn decode_bcrypt(src: u8) -> u16
+    ensures { result ≡ specs.wide (specs.bcrypt_value src) }
+{
+    let s = src as u16;
+    let mut ret: u16 = 0xffff;
+    ret = ret.wrapping_add(range(s, 0x2e, 0x2f, 0xffd3));
+    ret = ret.wrapping_add(range(s, 0x41, 0x5a, 0xffc2));
+    ret = ret.wrapping_add(range(s, 0x61, 0x7a, 0xffbc));
+    ret = ret.wrapping_add(range(s, 0x30, 0x39, 7));
+    ret
+}
+
+/// `.`, `/`, `0` to `9`, `A` to `Z`, `a` to `z`.
+#[inline(always)]
+fn encode_crypt(src: u16) -> u8
+    requires { src < 64 }
+    ensures { result ≡ specs.crypt_sym src }
+{
+    let mut diff = src + 0x2e;
+    diff = diff.wrapping_add(over(0x39, diff, 7));
+    diff = diff.wrapping_add(over(0x5a, diff, 6));
+    low(diff)
+}
+
+#[inline(always)]
+fn decode_crypt(src: u8) -> u16
+    ensures { result ≡ specs.wide (specs.crypt_value src) }
+{
+    let s = src as u16;
+    let mut ret: u16 = 0xffff;
+    ret = ret.wrapping_add(range(s, 0x2e, 0x39, 0xffd3));
+    ret = ret.wrapping_add(range(s, 0x41, 0x5a, 0xffcc));
+    ret = ret.wrapping_add(range(s, 0x61, 0x7a, 0xffc6));
+    ret
+}
+
+// ---- The encodings
+
+/// Standard Base64 of RFC 4648, section 4, with padding: `A` to `Z`, `a` to `z`, `0` to `9`, `+`, `/` and `=`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64;
+
+impl Encoding for Base64 {
+    ghost alpha = { specs.standard };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_standard(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_standard(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { true }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// The same without padding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64Unpadded;
+
+impl Encoding for Base64Unpadded {
+    ghost alpha = { specs.standard_unpadded };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_standard(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_standard(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// URL-safe Base64 of RFC 4648, section 5, with padding: `A` to `Z`, `a` to `z`, `0` to `9`, `-`, `_` and `=`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64Url;
+
+impl Encoding for Base64Url {
+    ghost alpha = { specs.url };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_url(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_url(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { true }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// The same without padding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64UrlUnpadded;
+
+impl Encoding for Base64UrlUnpadded {
+    ghost alpha = { specs.url_unpadded };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_url(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_url(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// PBKDF2's Base64 in the modular crypt format, without padding: `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `/`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64Pbkdf2;
+
+impl Encoding for Base64Pbkdf2 {
+    ghost alpha = { specs.pbkdf2 };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_pbkdf2(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_pbkdf2(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// bcrypt's Base64, without padding: `.`, `/`, `A` to `Z`, `a` to `z`, `0` to `9`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64Bcrypt;
+
+impl Encoding for Base64Bcrypt {
+    ghost alpha = { specs.bcrypt };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_bcrypt(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_bcrypt(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// crypt(3)'s Base64, without padding, with the high bits of each byte first: `.`, `/`, `0` to `9`, `A` to `Z`,
+/// `a` to `z`. The crate marks it as deprecated, for `Base64ShaCrypt`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64Crypt;
+
+impl Encoding for Base64Crypt {
+    ghost alpha = { specs.crypt };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_crypt(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_crypt(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { false }
+}
+
+/// The Base64 of crypt(3) with SHA-256 and SHA-512, without padding, with the low bits of each byte first: `.`, `/`,
+/// `0` to `9`, `A` to `Z`, `a` to `z`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Drop)]
+pub struct Base64ShaCrypt;
+
+impl Encoding for Base64ShaCrypt {
+    ghost alpha = { specs.shacrypt };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { encode_crypt(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { decode_crypt(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { true }
+}

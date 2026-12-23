@@ -1,0 +1,691 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions, for callers: `decode` gives back what `encode` wrote (`round-trip`, and
+-- `round-trip-in-place` for `decode_in_place`), and it accepts no other text (`only-encodings`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base64ct.specs.Rfc use
+    Alphabet, all_some, decode, decode_lax, decoded_len, eights, encode, encoded_len, groups_ok, is_pad, last_matches,
+    pad_count, pad_ok, pads, quad, raw, six, sixes, unpad
+from Rattle.base64ct.types use Error, InvalidEncoding, InvalidLength
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, min
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop-append_of_le, drop_left, get_elem?, get_or, get_or-append_right, length, length-append, length-drop,
+    length-map, length-take_of_le, take, take-append-drop, take-append, take-append_of_le, take-take, length-eq-zero_iff, take_left, take_of_length-le
+from native.Nat use min-eq_left, mod-eq_of_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+
+-- ---- Bytes
+
+-- Every item is a byte.
+abbrev pub AreBytes : List ℕ → Type 0
+AreBytes [] = Unit
+AreBytes (byte ∷ rest) = (byte < 256) × AreBytes rest
+
+-- What Rattle knows of a slice of `u8`, as `AreBytes`.
+pub each_byte : (list : List ℕ) → ((i byte : ℕ) → get_elem? list i ≡ some byte → byte < 256) → AreBytes list
+each_byte [] _ = tt
+each_byte (x ∷ list) each = (each 0 x refl, each_byte list (λ i byte at. each (suc i) byte at))
+
+pub bytes-take : (n : ℕ) (xs : List ℕ) → AreBytes xs → AreBytes (take n xs)
+unfolding take
+bytes-take zero xs _ = tt
+bytes-take (suc n) [] _ = tt
+bytes-take (suc n) (x ∷ xs) h = (h.0, bytes-take n xs h.1)
+
+pub bytes-append : (xs ys : List ℕ) → AreBytes xs → AreBytes ys → AreBytes (xs ++ ys)
+bytes-append [] ys _ h = h
+bytes-append (x ∷ xs) ys h g = (h.0, bytes-append xs ys h.1 g)
+
+pub bytes-drop : (n : ℕ) (xs : List ℕ) → AreBytes xs → AreBytes (drop n xs)
+unfolding drop
+bytes-drop zero xs h = h
+bytes-drop (suc n) [] _ = tt
+bytes-drop (suc n) (x ∷ xs) h = bytes-drop n xs h.1
+
+-- ---- Lists
+
+three-eq : {x0 x1 x2 y0 y1 y2 : ℕ} → x0 ≡ y0 → x1 ≡ y1 → x2 ≡ y2 → [ x0, x1, x2 ] ≡ [ y0, y1, y2 ]
+three-eq e0 e1 e2 = cc only (e0, e1, e2)
+
+four-eq : {x0 x1 x2 x3 y0 y1 y2 y3 : ℕ} → x0 ≡ y0 → x1 ≡ y1 → x2 ≡ y2 → x3 ≡ y3 → [ x0, x1, x2, x3 ] ≡ [ y0, y1, y2, y3 ]
+four-eq e0 e1 e2 e3 = cc only (e0, e1, e2, e3)
+
+as-four : (q : List ℕ) → length q ≡ 4 → q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ]
+as-four [] h = absurd (omega h)
+as-four (q0 ∷ []) h = absurd (omega h)
+as-four (q0 ∷ q1 ∷ []) h = absurd (omega h)
+as-four (q0 ∷ q1 ∷ q2 ∷ []) h = absurd (omega h)
+as-four (q0 ∷ q1 ∷ q2 ∷ q3 ∷ []) h = refl
+as-four (q0 ∷ q1 ∷ q2 ∷ q3 ∷ q4 ∷ rest) h = absurd (omega h)
+
+and-assoc : (p q r : Bool) → p && (q && r) ≡ (p && q) && r
+and-assoc true q r = refl
+and-assoc false q r = refl
+
+-- ---- The parts of `encode` and `raw`
+
+length-quad : (a : Alphabet) (b0 b1 b2 : ℕ) → length (quad a b0 b1 b2) ≡ 4
+length-quad a b0 b1 b2 = length-map (sixes a.lsb b0 b1 b2) a.sym ∙ four a.lsb
+  where
+    four : (l : Bool) → length (sixes l b0 b1 b2) ≡ 4
+    four false = refl
+    four true = refl
+
+encode-append : (a : Alphabet) (xs ys : List ℕ) → length xs % 3 ≡ 0 → encode a (xs ++ ys) ≡ encode a xs ++ encode a ys
+encode-append a [] ys h = refl
+encode-append a (x0 ∷ []) ys h = absurd (omega h)
+encode-append a (x0 ∷ x1 ∷ []) ys h = absurd (omega h)
+encode-append a (x0 ∷ x1 ∷ x2 ∷ xs) ys h =
+    ap (λ it. quad a x0 x1 x2 ++ it) (encode-append a xs ys (omega h))
+    ∙ sym (append_assoc (quad a x0 x1 x2) (encode a xs) (encode a ys))
+
+length-encode-groups : (a : Alphabet) (xs : List ℕ) → length xs % 3 ≡ 0 → length (encode a xs) ≡ 4 * (length xs / 3)
+length-encode-groups a [] h = refl
+length-encode-groups a (x0 ∷ []) h = absurd (omega h)
+length-encode-groups a (x0 ∷ x1 ∷ []) h = absurd (omega h)
+length-encode-groups a (x0 ∷ x1 ∷ x2 ∷ xs) h =
+    rw (length-append (quad a x0 x1 x2) (encode a xs), length-quad a x0 x1 x2, length-encode-groups a xs (omega h)) omega
+
+all_some-append : (a : Alphabet) (xs ys : List ℕ) → all_some a (xs ++ ys) ≡ all_some a xs && all_some a ys
+all_some-append a [] ys = refl
+all_some-append a (x ∷ xs) ys =
+    ap (λ b. ltb (a.value x) 64 && b) (all_some-append a xs ys)
+    ∙ and-assoc (ltb (a.value x) 64) (all_some a xs) (all_some a ys)
+
+raw-append : (a : Alphabet) (xs ys : List ℕ) → length xs % 4 ≡ 0 → raw a (xs ++ ys) ≡ raw a xs ++ raw a ys
+raw-append a [] ys h = refl
+raw-append a (x0 ∷ []) ys h = absurd (omega h)
+raw-append a (x0 ∷ x1 ∷ []) ys h = absurd (omega h)
+raw-append a (x0 ∷ x1 ∷ x2 ∷ []) ys h = absurd (omega h)
+raw-append a (x0 ∷ x1 ∷ x2 ∷ x3 ∷ xs) ys h =
+    let e = eights a.lsb (six a x0) (six a x1) (six a x2) (six a x3) in
+    ap (λ it. e ++ it) (raw-append a xs ys (omega h)) ∙ sym (append_assoc e (raw a xs) (raw a ys))
+
+length-eights : (l : Bool) (v0 v1 v2 v3 : ℕ) → length (eights l v0 v1 v2 v3) ≡ 3
+length-eights true v0 v1 v2 v3 = refl
+length-eights false v0 v1 v2 v3 = refl
+
+length-raw : (a : Alphabet) (xs : List ℕ) → length (raw a xs) ≡ decoded_len (length xs)
+length-raw a [] = refl
+length-raw a (c0 ∷ []) = refl
+length-raw a (c0 ∷ c1 ∷ []) =
+    length-take_of_le 1 (eights a.lsb (six a c0) (six a c1) 0 0) (rw (length-eights a.lsb (six a c0) (six a c1) 0 0) omega)
+length-raw a (c0 ∷ c1 ∷ c2 ∷ []) =
+    length-take_of_le 2 (eights a.lsb (six a c0) (six a c1) (six a c2) 0)
+      (rw (length-eights a.lsb (six a c0) (six a c1) (six a c2) 0) omega)
+length-raw a (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) =
+    let n : length (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) ≡ length rest + 4 = omega in
+    rw (length-append (eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3)) (raw a rest),
+        length-eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3), length-raw a rest, n)
+      omega
+
+unpad-take : (a : Alphabet) (text : List ℕ) → unpad a text ≡ take (length (unpad a text)) text
+unpad-take a text = by a.padded refl
+  where
+    by : (p : Bool) → a.padded ≡ p → unpad a text ≡ take (length (unpad a text)) text
+    by true e = rw (e, length-take_of_le (length text - pad_count text) text omega) refl
+    by false e = rw e (sym (take_of_length-le text omega))
+
+length-unpad : (a : Alphabet) (text : List ℕ) → length (unpad a text) ≤ length text
+length-unpad a text = by a.padded refl
+  where
+    by : (p : Bool) → a.padded ≡ p → length (unpad a text) ≤ length text
+    by true e = rw (e, length-take_of_le (length text - pad_count text) text omega) omega
+    by false e = rw e omega
+
+-- ---- One group
+
+quad-lsb : (a : Alphabet) (b0 b1 b2 : ℕ) → a.lsb ≡ true →
+    quad a b0 b1 b2 ≡ [ a.sym (b0 % 64), a.sym ((b1 % 16) * 4 + b0 / 64), a.sym ((b2 % 4) * 16 + b1 / 16), a.sym (b2 / 4) ]
+unfolding map
+quad-lsb a b0 b1 b2 e = rw e refl
+
+quad-msb : (a : Alphabet) (b0 b1 b2 : ℕ) → a.lsb ≡ false →
+    quad a b0 b1 b2 ≡ [ a.sym (b0 / 4), a.sym ((b0 % 4) * 16 + b1 / 16), a.sym ((b1 % 16) * 4 + b2 / 64), a.sym (b2 % 64) ]
+unfolding map
+quad-msb a b0 b1 b2 e = rw e refl
+
+six-sym : (a : Alphabet) (v : ℕ) → v < 64 → six a (a.sym v) ≡ v
+six-sym a v h = ap (λ x. x % 64) (a.value-sym v h) ∙ mod-eq_of_lt h
+
+back : (a : Alphabet) (c : ℕ) → c < 256 → a.value c < 64 → a.sym (six a c) ≡ c
+back a c hc hv = ap a.sym (mod-eq_of_lt hv) ∙ a.sym-value c hc hv
+
+-- A character of the alphabet is no `=`.
+not-pad : (a : Alphabet) (c : ℕ) → a.value c < 64 → eqb c 61 ≡ false
+not-pad a c h = go (eqb c 61) refl
+  where
+    go : (b : Bool) → eqb c 61 ≡ b → eqb c 61 ≡ false
+    go true e = let is : c ≡ 61 = grind e in absurd (omega (h, ap a.value is, a.pad-is-none))
+    go false e = e
+
+-- The characters of three bytes are of the alphabet.
+quad-chars : (a : Alphabet) (b0 b1 b2 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256
+    → (a.value (get_or (quad a b0 b1 b2) 0 0) < 64) × (a.value (get_or (quad a b0 b1 b2) 1 0) < 64)
+      × (a.value (get_or (quad a b0 b1 b2) 2 0) < 64) × (a.value (get_or (quad a b0 b1 b2) 3 0) < 64)
+quad-chars a b0 b1 b2 h0 h1 h2 = by a.lsb refl
+  where
+    s : (v : ℕ) → v < 64 → a.value (a.sym v) < 64
+    s v h = rw (a.value-sym v h) h
+    by : (l : Bool) → a.lsb ≡ l
+        → (a.value (get_or (quad a b0 b1 b2) 0 0) < 64) × (a.value (get_or (quad a b0 b1 b2) 1 0) < 64)
+          × (a.value (get_or (quad a b0 b1 b2) 2 0) < 64) × (a.value (get_or (quad a b0 b1 b2) 3 0) < 64)
+    by false e =
+        rw (quad-msb a b0 b1 b2 e)
+          (s (b0 / 4) omega, s ((b0 % 4) * 16 + b1 / 16) omega, s ((b1 % 16) * 4 + b2 / 64) omega, s (b2 % 64) omega)
+    by true e =
+        rw (quad-lsb a b0 b1 b2 e)
+          (s (b0 % 64) omega, s ((b1 % 16) * 4 + b0 / 64) omega, s ((b2 % 4) * 16 + b1 / 16) omega, s (b2 / 4) omega)
+
+-- Three bytes come back from their four characters, and one or two from the first two or three.
+bytes-back : (a : Alphabet) (b0 b1 b2 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256
+    → (raw a (quad a b0 b1 b2) ≡ [ b0, b1, b2 ])
+      × (raw a (take 2 (quad a b0 0 0)) ≡ [ b0 ])
+      × (raw a (take 3 (quad a b0 b1 0)) ≡ [ b0, b1 ])
+unfolding take
+bytes-back a b0 b1 b2 h0 h1 h2 = by a.lsb refl
+  where
+    by : (l : Bool) → a.lsb ≡ l
+        → (raw a (quad a b0 b1 b2) ≡ [ b0, b1, b2 ])
+          × (raw a (take 2 (quad a b0 0 0)) ≡ [ b0 ])
+          × (raw a (take 3 (quad a b0 b1 0)) ≡ [ b0, b1 ])
+    by false e =
+        (rw (quad-msb a b0 b1 b2 e, six-sym a (b0 / 4) omega, six-sym a ((b0 % 4) * 16 + b1 / 16) omega,
+             six-sym a ((b1 % 16) * 4 + b2 / 64) omega, six-sym a (b2 % 64) omega, e)
+           (append-nil _ ∙ three-eq {y0 = b0} {y1 = b1} {y2 = b2} omega omega omega),
+         rw (quad-msb a b0 0 0 e, six-sym a (b0 / 4) omega, six-sym a ((b0 % 4) * 16 + 0 / 16) omega, e)
+           (ap (λ v. [ v ]) (let x : (b0 / 4) * 4 + ((b0 % 4) * 16 + 0 / 16) / 16 ≡ b0 = omega in x)),
+         rw (quad-msb a b0 b1 0 e, six-sym a (b0 / 4) omega, six-sym a ((b0 % 4) * 16 + b1 / 16) omega,
+             six-sym a ((b1 % 16) * 4 + 0 / 64) omega, e)
+           (let x0 : (b0 / 4) * 4 + ((b0 % 4) * 16 + b1 / 16) / 16 ≡ b0 = omega in
+            let x1 : (((b0 % 4) * 16 + b1 / 16) % 16) * 16 + ((b1 % 16) * 4 + 0 / 64) / 4 ≡ b1 = omega in
+            cc only (x0, x1)))
+    by true e =
+        (rw (quad-lsb a b0 b1 b2 e, six-sym a (b0 % 64) omega, six-sym a ((b1 % 16) * 4 + b0 / 64) omega,
+             six-sym a ((b2 % 4) * 16 + b1 / 16) omega, six-sym a (b2 / 4) omega, e)
+           (append-nil _ ∙ three-eq {y0 = b0} {y1 = b1} {y2 = b2} omega omega omega),
+         rw (quad-lsb a b0 0 0 e, six-sym a (b0 % 64) omega, six-sym a ((0 % 16) * 4 + b0 / 64) omega, e)
+           (ap (λ v. [ v ]) (let x : b0 % 64 + (((0 % 16) * 4 + b0 / 64) % 4) * 64 ≡ b0 = omega in x)),
+         rw (quad-lsb a b0 b1 0 e, six-sym a (b0 % 64) omega, six-sym a ((b1 % 16) * 4 + b0 / 64) omega,
+             six-sym a ((0 % 4) * 16 + b1 / 16) omega, e)
+           (let x0 : b0 % 64 + (((b1 % 16) * 4 + b0 / 64) % 4) * 64 ≡ b0 = omega in
+            let x1 : ((b1 % 16) * 4 + b0 / 64) / 4 + (((0 % 4) * 16 + b1 / 16) % 16) * 16 ≡ b1 = omega in
+            cc only (x0, x1)))
+
+-- Four characters of the alphabet come back from their three bytes.
+chars-back : (a : Alphabet) (c0 c1 c2 c3 : ℕ) → c0 < 256 → c1 < 256 → c2 < 256 → c3 < 256
+    → a.value c0 < 64 → a.value c1 < 64 → a.value c2 < 64 → a.value c3 < 64
+    → encode a (raw a [ c0, c1, c2, c3 ]) ≡ [ c0, c1, c2, c3 ]
+chars-back a c0 c1 c2 c3 h0 h1 h2 h3 g0 g1 g2 g3 = by a.lsb refl
+  where
+    by : (l : Bool) → a.lsb ≡ l → encode a (raw a [ c0, c1, c2, c3 ]) ≡ [ c0, c1, c2, c3 ]
+    by false e =
+        let v0 = six a c0 in
+        let v1 = six a c1 in
+        let v2 = six a c2 in
+        let v3 = six a c3 in
+        let x0 = v0 * 4 + v1 / 16 in
+        let x1 = (v1 % 16) * 16 + v2 / 4 in
+        let x2 = (v2 % 4) * 64 + v3 in
+        let r : raw a [ c0, c1, c2, c3 ] ≡ [ x0, x1, x2 ] =
+          append-nil (eights a.lsb v0 v1 v2 v3) ∙ ap (λ l. eights l v0 v1 v2 v3) e in
+        ap (encode a) r ∙ append-nil (quad a x0 x1 x2) ∙ quad-msb a x0 x1 x2 e
+          ∙ (four-eq
+             (ap a.sym (let s : x0 / 4 ≡ v0 = omega in s) ∙ back a c0 h0 g0)
+             (ap a.sym (let s : (x0 % 4) * 16 + x1 / 16 ≡ v1 = omega in s) ∙ back a c1 h1 g1)
+             (ap a.sym (let s : (x1 % 16) * 4 + x2 / 64 ≡ v2 = omega in s) ∙ back a c2 h2 g2)
+             (ap a.sym (let s : x2 % 64 ≡ v3 = omega in s) ∙ back a c3 h3 g3))
+    by true e =
+        let v0 = six a c0 in
+        let v1 = six a c1 in
+        let v2 = six a c2 in
+        let v3 = six a c3 in
+        let x0 = v0 + (v1 % 4) * 64 in
+        let x1 = v1 / 4 + (v2 % 16) * 16 in
+        let x2 = v2 / 16 + v3 * 4 in
+        let r : raw a [ c0, c1, c2, c3 ] ≡ [ x0, x1, x2 ] =
+          append-nil (eights a.lsb v0 v1 v2 v3) ∙ ap (λ l. eights l v0 v1 v2 v3) e in
+        ap (encode a) r ∙ append-nil (quad a x0 x1 x2) ∙ quad-lsb a x0 x1 x2 e
+          ∙ (four-eq
+             (ap a.sym (let s : x0 % 64 ≡ v0 = omega in s) ∙ back a c0 h0 g0)
+             (ap a.sym (let s : (x1 % 16) * 4 + x0 / 64 ≡ v1 = omega in s) ∙ back a c1 h1 g1)
+             (ap a.sym (let s : (x2 % 4) * 16 + x1 / 16 ≡ v2 = omega in s) ∙ back a c2 h2 g2)
+             (ap a.sym (let s : x2 / 4 ≡ v3 = omega in s) ∙ back a c3 h3 g3))
+
+-- ---- Whole groups
+
+all-quad : (a : Alphabet) (b0 b1 b2 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256 → all_some a (quad a b0 b1 b2) ≡ true
+all-quad a b0 b1 b2 h0 h1 h2 =
+    let q = quad a b0 b1 b2 in
+    let c = quad-chars a b0 b1 b2 h0 h1 h2 in
+    let t0 : ltb (a.value (get_or q 0 0)) 64 ≡ true = grind c.0 in
+    let t1 : ltb (a.value (get_or q 1 0)) 64 ≡ true = grind c.1 in
+    let t2 : ltb (a.value (get_or q 2 0)) 64 ≡ true = grind c.2 in
+    let t3 : ltb (a.value (get_or q 3 0)) 64 ≡ true = grind c.3 in
+    ap (all_some a) (as-four q (length-quad a b0 b1 b2)) ∙ rw (t0, t1, t2, t3) refl
+
+-- The text of whole groups of bytes: its characters are of the alphabet, and it gives the bytes back.
+groups-text : (a : Alphabet) (xs : List ℕ) → AreBytes xs → length xs % 3 ≡ 0
+    → (all_some a (encode a xs) ≡ true) × (raw a (encode a xs) ≡ xs)
+groups-text a [] _ _ = (refl, refl)
+groups-text a (x0 ∷ []) _ h = absurd (omega h)
+groups-text a (x0 ∷ x1 ∷ []) _ h = absurd (omega h)
+groups-text a (x0 ∷ x1 ∷ x2 ∷ xs) fine h =
+    let more = groups-text a xs fine.1.1.1 (omega h) in
+    let q = quad a x0 x1 x2 in
+    (all_some-append a q (encode a xs) ∙ rw (all-quad a x0 x1 x2 fine.0 fine.1.0 fine.1.1.0, more.0) refl,
+     raw-append a q (encode a xs) (rw (length-quad a x0 x1 x2) refl)
+     ∙ ap (λ it. it ++ raw a (encode a xs)) ((bytes-back a x0 x1 x2 fine.0 fine.1.0 fine.1.1.0).0)
+     ∙ ap (λ it. [ x0, x1, x2 ] ++ it) more.1)
+
+-- Whole groups of characters of the alphabet come back from their bytes.
+groups-chars : (a : Alphabet) (cs : List ℕ) → AreBytes cs → length cs % 4 ≡ 0 → all_some a cs ≡ true
+    → (encode a (raw a cs) ≡ cs) × (length (raw a cs) % 3 ≡ 0)
+groups-chars a [] _ _ _ = (refl, refl)
+groups-chars a (c0 ∷ []) _ h _ = absurd (omega h)
+groups-chars a (c0 ∷ c1 ∷ []) _ h _ = absurd (omega h)
+groups-chars a (c0 ∷ c1 ∷ c2 ∷ []) _ h _ = absurd (omega h)
+groups-chars a (c0 ∷ c1 ∷ c2 ∷ c3 ∷ cs) fine h ok =
+    let g0 : a.value c0 < 64 = grind ok in
+    let g1 : a.value c1 < 64 = grind ok in
+    let g2 : a.value c2 < 64 = grind ok in
+    let g3 : a.value c3 < 64 = grind ok in
+    let rest : all_some a cs ≡ true = grind ok in
+    let more = groups-chars a cs fine.1.1.1.1 (omega h) rest in
+    let first = raw a [ c0, c1, c2, c3 ] in
+    let split : raw a (c0 ∷ c1 ∷ c2 ∷ c3 ∷ cs) ≡ first ++ raw a cs = raw-append a [ c0, c1, c2, c3 ] cs refl in
+    let three : length first ≡ 3 = length-raw a [ c0, c1, c2, c3 ] in
+    (ap (encode a) split ∙ encode-append a first (raw a cs) (rw three refl)
+     ∙ ap (λ it. it ++ encode a (raw a cs)) (chars-back a c0 c1 c2 c3 fine.0 fine.1.0 fine.1.1.0 fine.1.1.1.0 g0 g1 g2 g3)
+     ∙ ap (λ it. [ c0, c1, c2, c3 ] ++ it) more.0,
+     rw (split, length-append first (raw a cs), three) (omega more.1))
+
+-- ---- The last group of a text
+
+-- What `unpad` and `pad_ok` find in the text of one, two or three last bytes.
+last-group : (a : Alphabet) (T : List ℕ) → AreBytes T → 1 ≤ length T → length T ≤ 3
+    → (B : List ℕ) × (unpad a (encode a T) ≡ B) × (2 ≤ length (encode a T)) × (length (encode a T) ≤ 4)
+      × (a.padded ≡ true → (length (encode a T) ≡ 4) × (pad_ok (encode a T) ≡ true))
+      × (all_some a B ≡ true) × (2 ≤ length B) × (length B ≤ 4) × (length B ≡ length T + 1) × (raw a B ≡ T)
+unfolding take
+last-group a [] _ h _ = absurd (omega h)
+last-group a (b0 ∷ []) fine _ _ =
+    let q = quad a b0 0 0 in
+    let four = as-four q (length-quad a b0 0 0) in
+    let c = quad-chars a b0 0 0 fine.0 omega omega in
+    let t0 : ltb (a.value (get_or q 0 0)) 64 ≡ true = grind c.0 in
+    let t1 : ltb (a.value (get_or q 1 0)) 64 ≡ true = grind c.1 in
+    let y : encode a [ b0 ] ≡ [ get_or q 0 0, get_or q 1 0 ] ++ cond a.padded [ 61, 61 ] [] =
+      ap (λ z. take 2 z ++ cond a.padded (pads 2) []) four in
+    ([ get_or q 0 0, get_or q 1 0 ],
+     rw y (by-unpad a.padded refl),
+     rw y (by-len a.padded refl).0,
+     rw y (by-len a.padded refl).1,
+     (λ pe. (rw (y, pe) refl, rw (y, pe) refl)),
+     rw (t0, t1) refl, omega, omega, refl,
+     ap (raw a) (sym (ap (take 2) four)) ∙ (bytes-back a b0 0 0 fine.0 omega omega).1)
+  where
+    by-unpad : (p : Bool) → a.padded ≡ p
+        → unpad a ([ get_or (quad a b0 0 0) 0 0, get_or (quad a b0 0 0) 1 0 ] ++ cond a.padded [ 61, 61 ] [])
+          ≡ [ get_or (quad a b0 0 0) 0 0, get_or (quad a b0 0 0) 1 0 ]
+    by-unpad true e = rw e refl
+    by-unpad false e = rw e refl
+    by-len : (p : Bool) → a.padded ≡ p
+        → (2 ≤ length ([ get_or (quad a b0 0 0) 0 0, get_or (quad a b0 0 0) 1 0 ] ++ cond a.padded [ 61, 61 ] []))
+          × (length ([ get_or (quad a b0 0 0) 0 0, get_or (quad a b0 0 0) 1 0 ] ++ cond a.padded [ 61, 61 ] []) ≤ 4)
+    by-len true e = rw e (omega, omega)
+    by-len false e = rw e (omega, omega)
+last-group a (b0 ∷ b1 ∷ []) fine _ _ =
+    let q = quad a b0 b1 0 in
+    let four = as-four q (length-quad a b0 b1 0) in
+    let c = quad-chars a b0 b1 0 fine.0 fine.1.0 omega in
+    let t0 : ltb (a.value (get_or q 0 0)) 64 ≡ true = grind c.0 in
+    let t1 : ltb (a.value (get_or q 1 0)) 64 ≡ true = grind c.1 in
+    let t2 : ltb (a.value (get_or q 2 0)) 64 ≡ true = grind c.2 in
+    let np : eqb (get_or q 2 0) 61 ≡ false = not-pad a (get_or q 2 0) c.2 in
+    let y : encode a [ b0, b1 ] ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0 ] ++ cond a.padded [ 61 ] [] =
+      ap (λ z. take 3 z ++ cond a.padded (pads 1) []) four in
+    ([ get_or q 0 0, get_or q 1 0, get_or q 2 0 ],
+     rw y (by-unpad a.padded refl np),
+     rw y (by-len a.padded refl).0,
+     rw y (by-len a.padded refl).1,
+     (λ pe. (rw (y, pe) refl, rw (y, pe, np) refl)),
+     rw (t0, t1, t2) refl, omega, omega, refl,
+     ap (raw a) (sym (ap (take 3) four)) ∙ (bytes-back a b0 b1 0 fine.0 fine.1.0 omega).2)
+  where
+    by-unpad : (p : Bool) → a.padded ≡ p → eqb (get_or (quad a b0 b1 0) 2 0) 61 ≡ false
+        → unpad a ([ get_or (quad a b0 b1 0) 0 0, get_or (quad a b0 b1 0) 1 0, get_or (quad a b0 b1 0) 2 0 ]
+                   ++ cond a.padded [ 61 ] [])
+          ≡ [ get_or (quad a b0 b1 0) 0 0, get_or (quad a b0 b1 0) 1 0, get_or (quad a b0 b1 0) 2 0 ]
+    by-unpad true e np = rw (e, np) refl
+    by-unpad false e np = rw e refl
+    by-len : (p : Bool) → a.padded ≡ p
+        → (2 ≤ length ([ get_or (quad a b0 b1 0) 0 0, get_or (quad a b0 b1 0) 1 0, get_or (quad a b0 b1 0) 2 0 ]
+                       ++ cond a.padded [ 61 ] []))
+          × (length ([ get_or (quad a b0 b1 0) 0 0, get_or (quad a b0 b1 0) 1 0, get_or (quad a b0 b1 0) 2 0 ]
+                     ++ cond a.padded [ 61 ] []) ≤ 4)
+    by-len true e = rw e (omega, omega)
+    by-len false e = rw e (omega, omega)
+last-group a (b0 ∷ b1 ∷ b2 ∷ []) fine _ _ =
+    let q = quad a b0 b1 b2 in
+    let four = as-four q (length-quad a b0 b1 b2) in
+    let c = quad-chars a b0 b1 b2 fine.0 fine.1.0 fine.1.1.0 in
+    let n2 : eqb (get_or q 2 0) 61 ≡ false = not-pad a (get_or q 2 0) c.2 in
+    let n3 : eqb (get_or q 3 0) 61 ≡ false = not-pad a (get_or q 3 0) c.3 in
+    let y : encode a [ b0, b1, b2 ] ≡ q = append-nil q in
+    (q,
+     rw y (by-unpad a.padded refl),
+     rw (y, length-quad a b0 b1 b2) omega,
+     rw (y, length-quad a b0 b1 b2) omega,
+     (λ pe. (rw (y, length-quad a b0 b1 b2) refl, rw (y, four, n2, n3) refl)),
+     all-quad a b0 b1 b2 fine.0 fine.1.0 fine.1.1.0,
+     rw (length-quad a b0 b1 b2) omega, rw (length-quad a b0 b1 b2) omega, length-quad a b0 b1 b2,
+     (bytes-back a b0 b1 b2 fine.0 fine.1.0 fine.1.1.0).0)
+  where
+    by-unpad : (p : Bool) → a.padded ≡ p → unpad a (quad a b0 b1 b2) ≡ quad a b0 b1 b2
+    by-unpad true e =
+        let q = quad a b0 b1 b2 in
+        let c = quad-chars a b0 b1 b2 fine.0 fine.1.0 fine.1.1.0 in
+        rw (e, as-four q (length-quad a b0 b1 b2), not-pad a (get_or q 2 0) c.2, not-pad a (get_or q 3 0) c.3) refl
+    by-unpad false e = rw e refl
+last-group a (b0 ∷ b1 ∷ b2 ∷ b3 ∷ more) _ _ h = absurd (omega h)
+
+-- The end of a text is that of its last group.
+whole-ends : (a : Alphabet) (E Y : List ℕ) → 2 ≤ length Y
+    → (pad_count (E ++ Y) ≡ pad_count Y) × (pad_ok (E ++ Y) ≡ pad_ok Y) × (unpad a (E ++ Y) ≡ E ++ unpad a Y)
+whole-ends a E Y long =
+    let W = E ++ Y in
+    let size : length W ≡ length E + length Y = length-append E Y in
+    let g2 : get_or W (length W - 2) 0 ≡ get_or Y (length Y - 2) 0 =
+      get_or-append_right E Y 0 (length W - 2) (omega (size, long))
+      ∙ ap (λ m. get_or Y m 0) (let e : length W - 2 - length E ≡ length Y - 2 = omega (size, long) in e) in
+    let g1 : get_or W (length W - 1) 0 ≡ get_or Y (length Y - 1) 0 =
+      get_or-append_right E Y 0 (length W - 1) (omega (size, long))
+      ∙ ap (λ m. get_or Y m 0) (let e : length W - 1 - length E ≡ length Y - 1 = omega (size, long) in e) in
+    let sw : ltb (length W) 2 ≡ false = grind (size, long) in
+    let sy : ltb (length Y) 2 ≡ false = grind long in
+    let pc : pad_count W ≡ pad_count Y = rw (sw, sy, g2, g1) refl in
+    let po : pad_ok W ≡ pad_ok Y = rw (pc, g1) refl in
+    (pc, po, by a.padded refl pc size)
+  where
+    by : (p : Bool) → a.padded ≡ p → pad_count (E ++ Y) ≡ pad_count Y → length (E ++ Y) ≡ length E + length Y
+        → unpad a (E ++ Y) ≡ E ++ unpad a Y
+    by true e pc size =
+        let n = length (E ++ Y) - pad_count (E ++ Y) in
+        let pcy : pad_count Y ≤ 2 = grind in
+        let k : n - length E ≡ length Y - pad_count Y = omega (pc, size, pcy, long) in
+        let t : take n (E ++ Y) ≡ E ++ take (length Y - pad_count Y) Y =
+          take-append n E Y ∙ ap (λ it. it ++ take (n - length E) Y) (take_of_length-le E (omega (pc, size, pcy, long)))
+          ∙ ap (λ m. E ++ take m Y) k in
+        rw e t
+    by false e pc size = rw e refl
+
+
+first-false : (p : Bool) (k m ly : ℕ) → k % 4 ≡ 0 → m ≡ k + ly → (p ≡ true → ly ≡ 4) → (p && not (eqb (m % 4) 0)) ≡ false
+first-false false k m ly _ _ _ = refl
+first-false true k m ly h e four = let z : eqb (m % 4) 0 ≡ true = grind (h, e, four refl) in rw z refl
+
+pad-or : (p : Bool) (b : Bool) → (p ≡ true → b ≡ true) → (not p || b) ≡ true
+pad-or true b h = h refl
+pad-or false b h = refl
+
+-- What `decode` finds in the text of one byte or more.
+encode-long : (a : Alphabet) (xs : List ℕ) → AreBytes xs → 1 ≤ length xs
+    → ((a.padded && not (eqb (length (encode a xs) % 4) 0)) ≡ false)
+      × (groups_ok a (encode a xs) ≡ true)
+      × (raw a (unpad a (encode a xs)) ≡ xs)
+      × (last_matches a (encode a xs) xs ≡ true)
+encode-long a xs fine long =
+    let n = length xs in
+    let d = (n - 1) / 3 * 3 in
+    let P = take d xs in
+    let T = drop d xs in
+    let lp : length P ≡ d = length-take_of_le d xs omega in
+    let lt : length T ≡ n - d = length-drop d xs in
+    let split : xs ≡ P ++ T = sym (take-append-drop d xs) in
+    let EP = encode a P in
+    let Y = encode a T in
+    let groups : length P % 3 ≡ 0 = rw lp omega in
+    let lep : length EP ≡ 4 * (d / 3) = length-encode-groups a P groups ∙ ap (λ m. 4 * (m / 3)) lp in
+    let text : encode a xs ≡ EP ++ Y = ap (encode a) split ∙ encode-append a P T groups in
+    let g = groups-text a P (bytes-take d xs fine) groups in
+    let last = last-group a T (bytes-drop d xs fine) (rw lt omega) (rw lt omega) in
+    let B = last.0 in
+    let ends = whole-ends a EP Y last.2 in
+    let U : unpad a (EP ++ Y) ≡ EP ++ B = ends.2 ∙ ap (λ it. EP ++ it) last.1 in
+    let lu : length (EP ++ B) ≡ 4 * (d / 3) + length B = length-append EP B ∙ ap (λ m. m + length B) lep in
+    let ly : length (EP ++ Y) ≡ 4 * (d / 3) + length Y = length-append EP Y ∙ ap (λ m. m + length Y) lep in
+    let raw-u : raw a (EP ++ B) ≡ xs =
+      raw-append a EP B (rw lep omega) ∙ ap (λ it. it ++ raw a B) g.1 ∙ ap (λ it. P ++ it) last.9 ∙ sym split in
+    let all-u : all_some a (EP ++ B) ≡ true = all_some-append a EP B ∙ rw (g.0, last.5) refl in
+    let mod-u : eqb (length (EP ++ B) % 4) 1 ≡ false = grind (lu, last.6, last.7) in
+    let s1 : (length (EP ++ Y) - 1) / 4 * 4 ≡ length EP = omega (ly, lep, last.2, last.3) in
+    let dy : drop ((length (EP ++ Y) - 1) / 4 * 4) (EP ++ Y) ≡ Y =
+      ap (λ k. drop k (EP ++ Y)) s1 ∙ drop_left EP Y in
+    let z : (eqb (length (EP ++ Y)) 0 && eqb (length xs) 0) ≡ false = grind (ly, last.2) in
+    let M = min (length Y) (length Y) in
+    let lm : last_matches a (EP ++ Y) xs ≡ true = rw (z, dy) ((text_eq-eq (take M Y) (take M Y)).1 refl) in
+    (rw text (first-false a.padded (4 * (d / 3)) (length (EP ++ Y)) (length Y) omega ly (λ pe. (last.4 pe).0)),
+     rw (text, U, ends.1, all-u, mod-u) (rw (pad-or a.padded (pad_ok Y) (λ pe. (last.4 pe).1)) refl),
+     rw (text, U) raw-u,
+     rw text lm)
+
+encode-facts : (a : Alphabet) (xs : List ℕ) → AreBytes xs
+    → ((a.padded && not (eqb (length (encode a xs) % 4) 0)) ≡ false)
+      × (groups_ok a (encode a xs) ≡ true)
+      × (raw a (unpad a (encode a xs)) ≡ xs)
+      × (last_matches a (encode a xs) xs ≡ true)
+encode-facts a [] _ = by a.padded refl
+  where
+    by : (p : Bool) → a.padded ≡ p
+        → ((a.padded && not (eqb (length (encode a []) % 4) 0)) ≡ false)
+          × (groups_ok a (encode a []) ≡ true) × (raw a (unpad a (encode a [])) ≡ [])
+          × (last_matches a (encode a []) [] ≡ true)
+    by true e = rw e (refl, refl, refl, refl)
+    by false e = rw e (refl, refl, refl, refl)
+encode-facts a (x ∷ more) fine = encode-long a (x ∷ more) fine omega
+
+-- ---- The theorems
+
+-- `decode` gives back the bytes that `encode` wrote, into a slice with room for them.
+pub round-trip : (a : Alphabet) (room : ℕ) (xs : List ℕ) → AreBytes xs → length xs ≤ room
+    → decode a room (encode a xs) ≡ Ok xs
+round-trip a room xs fine fits =
+    let f = encode-facts a xs fine in
+    let size : decoded_len (length (unpad a (encode a xs))) ≡ length xs =
+      sym (length-raw a (unpad a (encode a xs))) ∙ ap length f.2 in
+    let has : ltb room (decoded_len (length (unpad a (encode a xs)))) ≡ false = rw size (grind fits) in
+    let lm : last_matches a (encode a xs) (raw a (unpad a (encode a xs))) ≡ true = rw f.2 f.3 in
+    rw (f.0, has, f.1, lm, f.2) refl
+
+-- `decode_in_place` gives back the bytes that `encode` wrote.
+pub round-trip-in-place : (a : Alphabet) (xs : List ℕ) → AreBytes xs → decode_lax a (encode a xs) ≡ Some xs
+round-trip-in-place a xs fine =
+    let f = encode-facts a xs fine in
+    rw (f.0, f.1, f.2) refl
+
+-- ---- Only the texts of `encode`
+
+ok-parts : (b1 b2 b3 : Bool) (x bytes : List ℕ)
+    → ◌≡◌ {A = Result (List ℕ) Error}
+        (cond b1 (Err InvalidEncoding) (cond b2 (Err InvalidLength) (cond b3 (Ok x) (Err InvalidEncoding)))) (Ok bytes)
+    → (b1 ≡ false) × (b3 ≡ true) × (x ≡ bytes)
+ok-parts true b2 b3 x bytes h = absurd (cc only (h))
+ok-parts false true b3 x bytes h = absurd (cc only (h))
+ok-parts false false false x bytes h = absurd (cc only (h))
+ok-parts false false true x bytes h = (refl, refl, cc only (h))
+
+both : (p q : Bool) → (p && q) ≡ true → (p ≡ true) × (q ≡ true)
+both true true _ = (refl, refl)
+both true false h = absurd (cc only (h))
+both false q h = absurd (cc only (h))
+
+else-true : (b x y : Bool) → b ≡ false → cond b x y ≡ true → y ≡ true
+else-true false x y _ h = h
+else-true true x y e _ = absurd (cc only (e))
+
+is-pad-le : (c : ℕ) → is_pad c ≤ 1
+is-pad-le c = go (eqb c 61) refl
+  where
+    go : (b : Bool) → eqb c 61 ≡ b → is_pad c ≤ 1
+    go true e = rw e omega
+    go false e = rw e omega
+
+pad-count-le : (text : List ℕ) → pad_count text ≤ 2
+pad-count-le text = go (ltb (length text) 2) refl
+  where
+    go : (b : Bool) → ltb (length text) 2 ≡ b → pad_count text ≤ 2
+    go true e = rw e omega
+    go false e =
+        rw e (omega (is-pad-le (get_or text (length text - 2) 0), is-pad-le (get_or text (length text - 1) 0)))
+
+-- How long the text is, beside its characters before the padding.
+text-lengths : (a : Alphabet) (text : List ℕ) → (a.padded && not (eqb (length text % 4) 0)) ≡ false
+    → (length (unpad a text) ≤ length text) × (length text ≤ length (unpad a text) + 2)
+      × (a.padded ≡ true → length text % 4 ≡ 0) × (a.padded ≡ false → length (unpad a text) ≡ length text)
+text-lengths a text h = by a.padded refl
+  where
+    by : (p : Bool) → a.padded ≡ p
+        → (length (unpad a text) ≤ length text) × (length text ≤ length (unpad a text) + 2)
+          × (a.padded ≡ true → length text % 4 ≡ 0) × (a.padded ≡ false → length (unpad a text) ≡ length text)
+    by true e =
+        let n = length text - pad_count text in
+        let l : length (unpad a text) ≡ n = rw e (length-take_of_le n text omega) in
+        let h' : (true && not (eqb (length text % 4) 0)) ≡ false = subst (λ p. (p && not (eqb (length text % 4) 0)) ≡ false) e h in
+        let m : eqb (length text % 4) 0 ≡ true = grind h' in
+        (rw l omega, rw l (omega (pad-count-le text)), λ _. grind m, λ f. absurd (cc only (f, e)))
+    by false e = (rw e omega, rw e omega, λ t. absurd (cc only (t, e)), λ _. rw e refl)
+
+short-len : (k : ℕ) (q tail : List ℕ) → length q ≡ 4 → k ≤ 4 → length (take k q ++ tail) ≡ k + length tail
+short-len k q tail lq h = length-append (take k q) tail ∙ ap (λ m. m + length tail) (length-take_of_le k q (rw lq h))
+
+-- How long the text of the last one, two or three bytes is.
+length-encode-short : (a : Alphabet) (T : List ℕ) → 1 ≤ length T → length T ≤ 3
+    → length (encode a T) ≡ cond a.padded 4 (length T + 1)
+length-encode-short a [] h _ = absurd (omega h)
+length-encode-short a (b0 ∷ []) _ _ =
+    rw (short-len 2 (quad a b0 0 0) (cond a.padded (pads 2) []) (length-quad a b0 0 0) omega) (by a.padded refl)
+  where
+    by : (p : Bool) → a.padded ≡ p → 2 + length (cond a.padded (pads 2) []) ≡ cond a.padded 4 (1 + 1)
+    by true e = rw e refl
+    by false e = rw e refl
+length-encode-short a (b0 ∷ b1 ∷ []) _ _ =
+    rw (short-len 3 (quad a b0 b1 0) (cond a.padded (pads 1) []) (length-quad a b0 b1 0) omega) (by a.padded refl)
+  where
+    by : (p : Bool) → a.padded ≡ p → 3 + length (cond a.padded (pads 1) []) ≡ cond a.padded 4 (2 + 1)
+    by true e = rw e refl
+    by false e = rw e refl
+length-encode-short a (b0 ∷ b1 ∷ b2 ∷ []) _ _ =
+    rw (append-nil (quad a b0 b1 b2), length-quad a b0 b1 b2) (by a.padded refl)
+  where
+    by : (p : Bool) → a.padded ≡ p → 4 ≡ cond a.padded 4 (3 + 1)
+    by true e = rw e refl
+    by false e = rw e refl
+length-encode-short a (b0 ∷ b1 ∷ b2 ∷ b3 ∷ more) _ h = absurd (omega h)
+
+-- The equation that `last_matches` tests, once the lengths are known not to be zero.
+abbrev LastSame : Alphabet → List ℕ → List ℕ → Type 0
+LastSame a D Z = text_eq (take (min (length (encode a D)) (length Z)) (encode a D))
+    (take (min (length (encode a D)) (length Z)) Z) ≡ true
+
+ends-at : (p : Bool) (L u : ℕ) → 1 ≤ u → u ≤ L → L ≤ u + 2 → (p ≡ true → L % 4 ≡ 0) → (p ≡ false → u ≡ L)
+    → ((L - 1) / 4 * 4 ≡ (u - 1) / 4 * 4) × (L - (u - 1) / 4 * 4 ≡ cond p 4 (u - (u - 1) / 4 * 4))
+ends-at true L u h1 h2 h3 pt pf = let m = pt refl in (omega (h1, h2, h3, m), omega (h1, h2, h3, m))
+ends-at false L u h1 h2 h3 pt pf = let m = pf refl in (omega (m), omega (m))
+
+none-left : (p : Bool) (L u : ℕ) → u ≡ 0 → L ≤ u + 2 → (p ≡ true → L % 4 ≡ 0) → (p ≡ false → u ≡ L) → L ≡ 0
+none-left true L u z h pt pf = omega (z, h, pt refl)
+none-left false L u z h pt pf = omega (z, pf refl)
+
+-- The case of a text that is all padding, or empty.
+only-empty : (a : Alphabet) (text bytes : List ℕ) → length (unpad a text) ≡ 0
+    → length text ≤ length (unpad a text) + 2 → (a.padded ≡ true → length text % 4 ≡ 0)
+    → (a.padded ≡ false → length (unpad a text) ≡ length text)
+    → raw a (unpad a text) ≡ bytes → text ≡ encode a bytes
+only-empty a text bytes z h pt pf got =
+    let nil : unpad a text ≡ [] = (length-eq-zero_iff (unpad a text)).0 z in
+    let none : bytes ≡ [] = sym got ∙ ap (raw a) nil in
+    let L0 : length text ≡ 0 = none-left a.padded (length text) (length (unpad a text)) z h pt pf in
+    (length-eq-zero_iff text).0 L0 ∙ ap (encode a) (sym none)
+
+-- The case of a text with characters before its padding.
+only-long : (a : Alphabet) (text bytes : List ℕ) → AreBytes text → 1 ≤ length (unpad a text)
+    → length (unpad a text) ≤ length text → length text ≤ length (unpad a text) + 2
+    → (a.padded ≡ true → length text % 4 ≡ 0) → (a.padded ≡ false → length (unpad a text) ≡ length text)
+    → all_some a (unpad a text) ≡ true → eqb (length (unpad a text) % 4) 1 ≡ false
+    → last_matches a text (raw a (unpad a text)) ≡ true → raw a (unpad a text) ≡ bytes
+    → text ≡ encode a bytes
+only-long a text bytes fine long l0 l1 pt pf all-u not-one lm got =
+    let U = unpad a text in
+    let L = length text in
+    let u = length U in
+    let e = (u - 1) / 4 * 4 in
+    let ne : (u % 4 ≡ 1) → ⊥ = λ q. absurd (cc only (not-one, ap (λ k. eqb k 1) q)) in
+    let span : (2 ≤ u - e) × (u - e ≤ 4) = (omega (ne, long), omega (long)) in
+    let le : e ≤ u = omega in
+    let Pc = take e text in
+    let Uc = drop e U in
+    let tU : take e U ≡ Pc = ap (take e) (unpad-take a text) ∙ take-take e u text ∙ ap (λ k. take k text) (min-eq_left le) in
+    let splitU : U ≡ Pc ++ Uc = sym (take-append-drop e U) ∙ ap (λ it. it ++ Uc) tU in
+    let lPc : length Pc ≡ e = length-take_of_le e text (omega (l0, le)) in
+    let lUc : length Uc ≡ u - e = length-drop e U in
+    let rawU : raw a U ≡ raw a Pc ++ raw a Uc = ap (raw a) splitU ∙ raw-append a Pc Uc (rw lPc omega) in
+    let allP : all_some a Pc ≡ true =
+      (both (all_some a Pc) (all_some a Uc) (sym (all_some-append a Pc Uc) ∙ ap (all_some a) (sym splitU) ∙ all-u)).0 in
+    let gc = groups-chars a Pc (bytes-take e text fine) (rw lPc omega) allP in
+    let lrP : length (raw a Pc) ≡ decoded_len e = length-raw a Pc ∙ ap decoded_len lPc in
+    let lrU : length (raw a Uc) ≡ decoded_len (u - e) = length-raw a Uc ∙ ap decoded_len lUc in
+    let n = length (raw a U) in
+    let ln : n ≡ length (raw a Pc) + length (raw a Uc) = ap length rawU ∙ length-append (raw a Pc) (raw a Uc) in
+    let r = length (raw a Uc) in
+    let rr : r + 1 ≡ u - e = omega (lrU, span) in
+    let z : (eqb L 0 && eqb n 0) ≡ false = grind (long, l0) in
+    let lm0 : LastSame a (drop ((n - 1) / 3 * 3) (raw a U)) (drop ((L - 1) / 4 * 4) text) = else-true _ _ _ z lm in
+    let kA : (n - 1) / 3 * 3 ≡ length (raw a Pc) = omega (ln, lrP, lrU, span) in
+    let dA : drop ((n - 1) / 3 * 3) (raw a U) ≡ raw a Uc =
+      ap (λ k. drop k (raw a U)) kA ∙ ap (drop (length (raw a Pc))) rawU ∙ drop_left (raw a Pc) (raw a Uc) in
+    let at = ends-at a.padded L u long l0 l1 pt pf in
+    let dB : drop ((L - 1) / 4 * 4) text ≡ drop e text = ap (λ k. drop k text) at.0 in
+    let lm1 : LastSame a (raw a Uc) (drop e text) =
+      subst (λ D. LastSame a D (drop e text)) dA (subst (λ Z. LastSame a (drop ((n - 1) / 3 * 3) (raw a U)) Z) dB lm0) in
+    let Y = encode a (raw a Uc) in
+    let Z = drop e text in
+    let lY : length Y ≡ cond a.padded 4 (r + 1) = length-encode-short a (raw a Uc) (omega (rr, span)) (omega (rr, span)) in
+    let lZ : length Z ≡ cond a.padded 4 (u - e) = length-drop e text ∙ at.1 in
+    let same : length Y ≡ length Z = lY ∙ ap (cond a.padded 4) rr ∙ sym lZ in
+    let M = min (length Y) (length Z) in
+    let both-take : take M Y ≡ take M Z = (text_eq-eq (take M Y) (take M Z)).0 lm1 in
+    let mY : M ≡ length Y = min-eq_left (let k : length Y ≤ length Z = omega same in k) in
+    let YZ : Y ≡ Z = sym (take_of_length-le Y {i = M} (omega mY)) ∙ both-take ∙ take_of_length-le Z {i = M} (omega (mY, same)) in
+    sym (take-append-drop e text)
+    ∙ ap (λ it. Pc ++ it) (sym YZ)
+    ∙ ap (λ it. it ++ Y) (sym gc.0)
+    ∙ sym (encode-append a (raw a Pc) (raw a Uc) gc.1)
+    ∙ ap (encode a) (sym rawU)
+    ∙ ap (encode a) got
+
+-- `decode` takes only the texts that `encode` gives: what it accepts is the encoding of what it returns.
+pub only-encodings : (a : Alphabet) (room : ℕ) (text bytes : List ℕ) → AreBytes text
+    → decode a room text ≡ Ok bytes → text ≡ encode a bytes
+only-encodings a room text bytes fine ok =
+    let U = unpad a text in
+    let parts = ok-parts (a.padded && not (eqb (length text % 4) 0)) (ltb room (decoded_len (length U)))
+                  (groups_ok a text && last_matches a text (raw a U)) (raw a U) bytes ok in
+    let g = both (groups_ok a text) (last_matches a text (raw a U)) parts.1 in
+    let g1 = both ((not a.padded || pad_ok text) && all_some a U) (not (eqb (length U % 4) 1)) g.0 in
+    let all-u : all_some a U ≡ true = (both (not a.padded || pad_ok text) (all_some a U) g1.0).1 in
+    let not-one : eqb (length U % 4) 1 ≡ false = grind g1.1 in
+    let lens = text-lengths a text parts.0 in
+    let cases : (length U ≡ 0) ⊎ (1 ≤ length U) = omega in
+    elim cases [
+      | inl z ↦ only-empty a text bytes z lens.1 lens.2 lens.3 parts.2
+      | inr long ↦ only-long a text bytes fine long lens.0 lens.1 lens.2 lens.3 all-u not-one g.1 parts.2 ]

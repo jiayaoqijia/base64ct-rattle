@@ -1,0 +1,430 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! `Decoder`: Base64 read a piece at a time from a slice, with lines wrapped or not.
+//!
+//! The crate keeps the line and the rest of the input as slices; here they are places in the input. Where a line ends
+//! is found by looking for `\r` and `\n`, as the crate does, so those branches see the characters there.
+
+use crate::encoding::{decoded_len, Encoding};
+use crate::Error;
+use std::marker::PhantomData;
+use std::vec::Vec;
+
+ghost { from native.List use drop, take };
+
+/// The shortest line that `new_wrapped` takes.
+const MIN_LINE_WIDTH: usize = 4;
+
+const CHAR_CR: u8 = 0x0d;
+const CHAR_LF: u8 = 0x0a;
+
+/// The same alphabet without padding: the crate's `E::Unpadded`, for the groups before the last.
+#[derive(Drop)]
+struct Unpadded<E: Encoding> {
+    encoding: PhantomData<E>,
+}
+
+impl<E: Encoding> Encoding for Unpadded<E> {
+    ghost alpha = { record E-Encoding.alpha { padded = false } };
+    #[inline(always)]
+    fn encode_6bits(src: u16) -> u8 { E::encode_6bits(src) }
+    #[inline(always)]
+    fn decode_6bits(src: u8) -> u16 { E::decode_6bits(src) }
+    #[inline(always)]
+    fn is_padded() -> bool { false }
+    #[inline(always)]
+    fn is_lsb() -> bool { E::is_lsb() }
+}
+
+/// Reads Base64 text into slices, a piece at a time, from one line or from lines of a given width. `E` is the
+/// encoding, such as `Base64`.
+#[derive(Drop)]
+pub struct Decoder<'i, E: Encoding> {
+    input: &'i [u8],
+    /// The line being read is `input[line_at..line_end]`.
+    line_at: usize,
+    line_end: usize,
+    /// The lines not yet read start at `rest_at`.
+    rest_at: usize,
+    wrapped: bool,
+    width: usize,
+    remaining_len: usize,
+    /// Bytes decoded but not yet given are `block[block_pos..block_len]`.
+    block: [u8; 3],
+    block_len: usize,
+    block_pos: usize,
+    encoding: PhantomData<E>,
+    ghost order: { (line_at ≤ line_end) × (line_end ≤ rest_at) × (rest_at ≤ length input.now) },
+    ghost buffered: { (block_pos ≤ block_len) × (block_len ≤ 3) },
+}
+
+impl<'i, E: Encoding> Decoder<'i, E> {
+    /// A decoder of `input`, text on one line. A line ending at the end is left out. The error is `InvalidLength`
+    /// if `input` is empty, and the error of the text if it can't be decoded.
+    pub fn new(input: &'i [u8]) -> Result<Self, Error>
+        ensures { length input.now ≡ 0 → result ≡ Err types.InvalidLength }
+        ensures ok { elim result [ | Ok d ↦ (d.input ≡ input) × (d.wrapped ≡ false) | Err _ ↦ ⊤ ] }
+    {
+        if input.is_empty() {
+            return Err(Error::InvalidLength);
+        }
+        let remaining_len = text_len::<E>(input, false, 0)?;
+        Ok(Decoder {
+            input,
+            line_at: 0,
+            line_end: 0,
+            rest_at: 0,
+            wrapped: false,
+            width: 0,
+            remaining_len,
+            block: [0; 3],
+            block_len: 0,
+            block_pos: 0,
+            encoding: PhantomData,
+        })
+    }
+
+    /// A decoder of `input`, text in lines of `line_width` characters, each but the last ended by `\r\n`, `\r` or
+    /// `\n`. The error is `InvalidLength` if `line_width` is less than 4 or `input` is empty, and the error of the text
+    /// if it can't be decoded.
+    pub fn new_wrapped(input: &'i [u8], line_width: usize) -> Result<Self, Error>
+        ensures { (line_width < 4) ⊎ (length input.now ≡ 0) → result ≡ Err types.InvalidLength }
+        ensures ok { elim result [ | Ok d ↦ (d.input ≡ input) × (d.wrapped ≡ true) × (d.width ≡ line_width) | Err _ ↦ ⊤ ] }
+    {
+        if line_width < MIN_LINE_WIDTH {
+            return Err(Error::InvalidLength);
+        }
+        if input.is_empty() {
+            return Err(Error::InvalidLength);
+        }
+        let remaining_len = text_len::<E>(input, true, line_width)?;
+        Ok(Decoder {
+            input,
+            line_at: 0,
+            line_end: 0,
+            rest_at: 0,
+            wrapped: true,
+            width: line_width,
+            remaining_len,
+            block: [0; 3],
+            block_len: 0,
+            block_pos: 0,
+            encoding: PhantomData,
+        })
+    }
+
+    /// Fills `out` with the next bytes of the text. The error is `InvalidLength` if not that many are left, and the
+    /// error of the text if it can't be decoded; then `out` and the decoder hold what was read so far.
+    pub fn decode<'o>(&mut self, out: &'o mut [u8]) -> Result<&'o [u8], Error>
+        ensures {
+            elim result [
+              | Ok r ↦ (r.now ≡ out.new) × (self.new.remaining_len + length out.old ≡ self.old.remaining_len)
+              | Err _ ↦ ⊤
+            ]
+        }
+        ensures same { (self.new.input ≡ self.old.input) × (self.new.wrapped ≡ self.old.wrapped) × (self.new.width ≡ self.old.width) }
+    {
+        if self.is_finished() && !out.is_empty() {
+            return Err(Error::InvalidLength);
+        }
+        let mut out_pos: usize = 0;
+        'fill: while out_pos < out.len() {
+            // The bytes left from a group read before.
+            if self.block_pos < self.block_len {
+                let out_rem = out.len() - out_pos;
+                let start = self.block_pos;
+                let mut n = self.block_len - start;
+                if n > out_rem {
+                    n = out_rem;
+                }
+                self.block_pos = start + n;
+                copy_bytes(&mut *out, out_pos, &self.block, start, n);
+                out_pos += n;
+            }
+            if self.line_at == self.line_end && self.rest_at < self.input.len() {
+                self.advance_line()?;
+            }
+            // As many whole groups of the line as fit.
+            let in_blocks = (self.line_end - self.line_at) / 4;
+            let out_rem = out.len() - out_pos;
+            let out_blocks = out_rem / 3;
+            let blocks = if in_blocks < out_blocks { in_blocks } else { out_blocks };
+            let start = self.line_at;
+            self.line_at = start + 4 * blocks;
+            if blocks > 0 {
+                let input = self.input;
+                let n = self
+                    .perform_decode(&input[start..start + 4 * blocks], &mut out[out_pos..out_pos + 3 * blocks])?
+                    .len();
+                if n > out.len() - out_pos {
+                    return Err(Error::InvalidLength);
+                }
+                out_pos += n;
+            }
+            if out_pos < out.len() {
+                if self.is_finished() {
+                    return Err(Error::InvalidLength);
+                }
+                self.fill_block_buffer()?;
+            }
+        }
+        if self.remaining_len < out.len() {
+            return Err(Error::InvalidLength);
+        }
+        self.remaining_len -= out.len();
+        Ok(out)
+    }
+
+    /// Appends the rest of the bytes of the text to `buf`, and gives them. On an error, `buf` has as many bytes
+    /// appended, which hold what was read so far and zeros.
+    pub fn decode_to_end<'o>(&mut self, buf: &'o mut Vec<u8>) -> Result<&'o [u8], Error>
+        ensures { elim result [ | Ok r ↦ buf.new ≡ buf.old ++ r.now | Err _ ↦ ⊤ ] }
+    {
+        let start_len = buf.len();
+        let remaining_len = self.remaining_len;
+        if remaining_len > usize::MAX - start_len {
+            return Err(Error::InvalidLength);
+        }
+        let mut k: usize = 0;
+        'zeros: while k < remaining_len {
+            buf.push(0);
+            k += 1;
+        }
+        let (_, tail) = buf.as_mut_slice().split_at_mut(start_len);
+        self.decode(tail)
+    }
+
+    /// How many bytes are left to read.
+    pub fn remaining_len(&self) -> usize
+        ensures { result ≡ self.now.remaining_len }
+    {
+        self.remaining_len
+    }
+
+    /// Whether all of the text has been read.
+    pub fn is_finished(&self) -> bool
+        ensures {
+            result ≡ (eqb self.now.line_at self.now.line_end && eqb self.now.rest_at (length self.now.input.now)
+                      && eqb self.now.block_pos self.now.block_len)
+        }
+    {
+        self.line_at == self.line_end && self.rest_at == self.input.len() && self.block_pos == self.block_len
+    }
+
+    /// Decodes the next group of four characters, which may be split between two lines, into the block buffer.
+    fn fill_block_buffer(&mut self) -> Result<(), Error>
+        requires {
+            (self.old.block_pos ≡ self.old.block_len)
+            × ((self.old.line_at < self.old.line_end) ⊎ (self.old.rest_at < length self.old.input.now))
+        }
+        ensures {
+            elim result [
+              | Ok _ ↦ (self.new.line_end - self.new.line_at) + (length self.new.input.now - self.new.rest_at)
+                       < (self.old.line_end - self.old.line_at) + (length self.old.input.now - self.old.rest_at)
+              | Err _ ↦ ⊤
+            ]
+        }
+        ensures same { (self.new.input ≡ self.old.input) × (self.new.wrapped ≡ self.old.wrapped) × (self.new.width ≡ self.old.width) × (self.new.remaining_len ≡ self.old.remaining_len) }
+    {
+        let input = self.input;
+        let mut buf = [0u8; 3];
+        let n = if self.line_end - self.line_at < 4 && self.rest_at < input.len() {
+            // A group split between this line and the next.
+            let mut tmp = [0u8; 4];
+            let end_len = self.line_end - self.line_at;
+            copy_bytes(&mut tmp, 0, input, self.line_at, end_len);
+            self.line_at = self.line_end;
+            self.advance_line()?;
+            let mut begin_len = 4 - end_len;
+            if begin_len > self.line_end - self.line_at {
+                begin_len = self.line_end - self.line_at;
+            }
+            copy_bytes(&mut tmp, end_len, input, self.line_at, begin_len);
+            self.line_at += begin_len;
+            self.perform_decode(&tmp[..end_len + begin_len], &mut buf)?.len()
+        } else {
+            let mut k = 4;
+            if k > self.line_end - self.line_at {
+                k = self.line_end - self.line_at;
+            }
+            let start = self.line_at;
+            self.line_at = start + k;
+            self.perform_decode(&input[start..start + k], &mut buf)?.len()
+        };
+        if n > 3 {
+            return Err(Error::InvalidLength);
+        }
+        self.block = buf;
+        self.block_len = n;
+        self.block_pos = 0;
+        Ok(())
+    }
+
+    /// Moves on to the next line. The error is `InvalidLength` if there is none, and `InvalidEncoding` if a line of
+    /// the width isn't followed by a line ending.
+    fn advance_line(&mut self) -> Result<(), Error>
+        requires { self.old.line_at ≡ self.old.line_end }
+        ensures {
+            elim result [
+              | Ok _ ↦ (self.new.line_end - self.new.line_at) + (length self.new.input.now - self.new.rest_at)
+                       ≤ length self.old.input.now - self.old.rest_at
+                       × (self.old.rest_at < self.new.rest_at)
+              | Err _ ↦ ⊤
+            ]
+        }
+        ensures same {
+            (self.new.input ≡ self.old.input) × (self.new.wrapped ≡ self.old.wrapped) × (self.new.width ≡ self.old.width)
+            × (self.new.remaining_len ≡ self.old.remaining_len) × (self.new.block_pos ≡ self.old.block_pos)
+            × (self.new.block_len ≡ self.old.block_len)
+        }
+    {
+        match next_line(self.input, self.rest_at, self.wrapped, self.width)? {
+            Some((start, end, rest)) => {
+                self.line_at = start;
+                self.line_end = end;
+                self.rest_at = rest;
+                Ok(())
+            }
+            None => {
+                self.line_at = self.line_end;
+                self.rest_at = self.input.len();
+                Err(Error::InvalidLength)
+            }
+        }
+    }
+
+    /// Decodes with padding if this is the end of the text, and without otherwise.
+    fn perform_decode<'o>(&self, src: &[u8], dst: &'o mut [u8]) -> Result<&'o [u8], Error> {
+        if self.is_finished() {
+            E::decode(src, dst)
+        } else {
+            Unpadded::<E>::decode(src, dst)
+        }
+    }
+}
+
+/// Copies `n` bytes of `src` from `from` into `dst` at `at`.
+fn copy_bytes(dst: &mut [u8], at: usize, src: &[u8], from: usize, n: usize)
+    requires { (at + n ≤ length dst.old) × (from + n ≤ length src.now) }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let mut k: usize = 0;
+    'bytes: while k < n {
+        dst[at + k] = src[from + k];
+        k += 1;
+    }
+}
+
+/// Where the line at `at` ends without its line ending, as the crate's `Line::trim_end` finds it.
+fn trim_end(input: &[u8], start: usize, end: usize) -> usize
+    requires { (start ≤ end) × (end ≤ length input.now) }
+    ensures { (start ≤ result) × (result ≤ end) }
+{
+    if end - start >= 2 && input[end - 2] == CHAR_CR && input[end - 1] == CHAR_LF {
+        end - 2
+    } else if end - start >= 1 && (input[end - 1] == CHAR_CR || input[end - 1] == CHAR_LF) {
+        end - 1
+    } else {
+        end
+    }
+}
+
+/// The next line from `at`, as the crate's `LineReader::next` gives it: where it starts and ends, and where the lines
+/// after it start. `None` if there is none, and then the reader has nothing left.
+fn next_line(input: &[u8], at: usize, wrapped: bool, width: usize) -> Result<Option<(usize, usize, usize)>, Error>
+    requires { at ≤ length input.now }
+    ensures {
+        elim result [
+          | Ok o ↦ elim o [
+              | Some l ↦ (at ≤ l.0) × (l.0 ≤ l.1) × (l.1 ≤ l.2) × (l.2 ≤ length input.now) × (at < l.2)
+              | None ↦ ⊤
+            ]
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let len = input.len();
+    if wrapped {
+        if len - at <= width {
+            if at == len {
+                return Ok(None);
+            }
+            let end = trim_end(input, at, len);
+            return Ok(Some((at, end, len)));
+        }
+        let after = at + width;
+        let rest = if input[after] == CHAR_CR {
+            if after + 1 < len && input[after + 1] == CHAR_LF { after + 2 } else { after + 1 }
+        } else if input[after] == CHAR_LF {
+            after + 1
+        } else {
+            return Err(Error::InvalidEncoding);
+        };
+        Ok(Some((at, after, rest)))
+    } else if at < len {
+        let end = trim_end(input, at, len);
+        if end == at {
+            Ok(None)
+        } else {
+            Ok(Some((at, end, len)))
+        }
+    } else {
+        Ok(None)
+    }
+}
+
+/// How many bytes the whole text decodes to: the crate's `LineReader::decoded_len`, which decodes the last group to
+/// find it.
+fn text_len<E: Encoding>(input: &[u8], wrapped: bool, width: usize) -> Result<usize, Error> {
+    let mut buffer = [0u8; 4];
+    let (mut line_at, mut line_end, mut at) = match next_line(input, 0, wrapped, width)? {
+        Some(l) => l,
+        None => return Ok(0),
+    };
+    let mut base64_len: usize = 0;
+    'lines: loop {
+        let line_len = line_end - line_at;
+        if base64_len > usize::MAX - line_len {
+            return Err(Error::InvalidLength);
+        }
+        base64_len += line_len;
+        match next_line(input, at, wrapped, width)? {
+            Some((s, e, r)) => {
+                // The end of the line, in case the last group starts on it.
+                if line_len < 4 {
+                    return Err(Error::InvalidLength);
+                }
+                copy_bytes(&mut buffer, 0, input, line_end - 4, 4);
+                line_at = s;
+                line_end = e;
+                at = r;
+            }
+            None => {
+                let last_len = if base64_len % 4 == 0 { 4 } else { base64_len % 4 };
+                if base64_len < last_len {
+                    return Err(Error::InvalidLength);
+                }
+                let before = decoded_len(base64_len - last_len);
+                let mut out = [0u8; 3];
+                let last = if line_len < last_len {
+                    let buffered = last_len - line_len;
+                    let offset = 4 - buffered;
+                    let mut i: usize = 0;
+                    'shift: while i < buffered {
+                        buffer[i] = buffer[offset + i];
+                        i += 1;
+                    }
+                    copy_bytes(&mut buffer, buffered, input, line_at, line_len);
+                    E::decode(&buffer[..last_len], &mut out)?.len()
+                } else {
+                    E::decode(&input[line_end - last_len..line_end], &mut out)?.len()
+                };
+                if before > usize::MAX - last {
+                    return Err(Error::InvalidLength);
+                }
+                return Ok(before + last);
+            }
+        }
+    }
+}

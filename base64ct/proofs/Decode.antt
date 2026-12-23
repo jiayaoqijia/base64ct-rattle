@@ -1,0 +1,541 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the decoder reads: the padding, the groups of four, and the last group.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base64ct.specs use Alphabet, all_some, decode, decoded_len, eights, decode_lax, groups_ok, is_pad, last_matches, written, written_in_place, pad_count, pad_ok, raw, six, unpad
+from Rattle.base64ct.crate.proofs.Text use got
+from native.Bool use eqb, ltb
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff, bit_xor_self
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
+from std.Logic use ◌↔◌
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, length, length-append, length-drop, length-take_of_le, take,
+    take_of_length-le, drop-drop, drop_left, take_left, take-take, drop-take, take-append-drop
+from native.Nat use min-eq_left
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from Rattle.base64ct.types use InvalidEncoding
+from RattleGenerated.Prelude use Err, None, Ok, Some
+from std.Path use subst
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Choices
+
+pub chosen-yes : (b : Bool) (v x d : ℕ) → b ≡ true → v ≡ x → v ≡ cond b x d
+chosen-yes true v x d _ h = h
+chosen-yes false v x d e _ = absurd (cc only (e))
+
+pub chosen-no : (b : Bool) (v x d : ℕ) → b ≡ false → v ≡ d → v ≡ cond b x d
+chosen-no false v x d _ h = h
+chosen-no true v x d e _ = absurd (cc only (e))
+
+-- An error flag of 0 or 1, joined with another.
+pub or-flag : (b c : Bool) → bit_or (cond b 0 1) (cond c 1 0) ≡ cond (b && not c) 0 1
+or-flag true true = refl
+or-flag true false = refl
+or-flag false true = refl
+or-flag false false = refl
+
+pub or-flags : (b c : Bool) → bit_or (cond b 0 1) (cond c 0 1) ≡ cond (b && c) 0 1
+or-flags true true = refl
+or-flags true false = refl
+or-flags false true = refl
+or-flags false false = refl
+
+-- ---- Padding
+
+flip-pad : (b : Bool) → bit_xor (cond b 1 0) 1 ≡ cond (eqb (cond b 1 0) 1) 0 1
+flip-pad true = refl
+flip-pad false = refl
+
+pub unpadded-at : (a : Alphabet) (text : List ℕ) (v0 v1 c err : ℕ)
+    → a.padded ≡ true → 2 ≤ length text
+    → get_elem? text (length text - 2) ≡ some v0 → get_elem? text (length text - 1) ≡ some v1
+    → c ≡ is_pad v0 + is_pad v1
+    → ((c ≡ 1) × (err ≡ bit_xor (is_pad v1) 1)) ⊎ (¬ (c ≡ 1) × (err ≡ 0))
+    → (length text - c ≡ length (unpad a text)) × (err ≡ cond (not a.padded || pad_ok text) 0 1)
+unpadded-at a text v0 v1 c err pad long f0 f1 count way =
+    let g0 : get_or text (length text - 2) 0 ≡ v0 = got text (length text - 2) v0 f0 in
+    let g1 : get_or text (length text - 1) 0 ≡ v1 = got text (length text - 1) v1 f1 in
+    let short : ltb (length text) 2 ≡ false = grind long in
+    let pc : cond (ltb (length text) 2) 0
+               (is_pad (get_or text (length text - 2) 0) + is_pad (get_or text (length text - 1) 0)) ≡ c =
+      rw (short, g0, g1) (sym count) in
+    let cut : pad_count text ≡ c = pc in
+    let u : unpad a text ≡ take (length text - c) text = rw (pad, cut) refl in
+    let size : length (unpad a text) ≡ length text - c =
+      ap length u ∙ length-take_of_le (length text - c) text (omega) in
+    (sym size,
+     elim way [
+       | inl one ↦
+           let ok : pad_ok text ≡ eqb (is_pad v1) 1 = rw (cut, one.0, g1) refl in
+           rw (pad, ok) (one.1 ∙ flip-pad (eqb v1 61))
+       | inr other ↦
+           let not-one : eqb c 1 ≡ false = grind other.0 in
+           let ok : pad_ok text ≡ true = rw (cut, not-one) refl in
+           rw (pad, ok) other.1
+     ])
+
+-- ---- The last group
+
+take-front : (n : ℕ) (l : List ℕ) → n ≤ 3 → n ≤ length l → take n l ≡ take n [ get_or l 0 0, get_or l 1 0, get_or l 2 0 ]
+unfolding take
+take-front zero l _ _ = refl
+take-front (suc n) [] _ h = absurd (omega h)
+take-front (suc zero) (x ∷ l) _ _ = refl
+take-front (suc (suc n)) (x ∷ []) _ h = absurd (omega h)
+take-front (suc (suc zero)) (x ∷ y ∷ l) _ _ = refl
+take-front (suc (suc (suc n))) (x ∷ y ∷ []) _ h = absurd (omega h)
+take-front (suc (suc (suc zero))) (x ∷ y ∷ z ∷ l) _ _ = refl
+take-front (suc (suc (suc (suc n)))) (x ∷ y ∷ z ∷ l) s _ = absurd (omega s)
+
+eights-one : (l : Bool) (v0 v1 x y : ℕ) → take 1 (eights l v0 v1 x y) ≡ take 1 (eights l v0 v1 0 0)
+unfolding take
+eights-one true v0 v1 x y = refl
+eights-one false v0 v1 x y = refl
+
+eights-two : (l : Bool) (v0 v1 v2 x : ℕ) → take 2 (eights l v0 v1 v2 x) ≡ take 2 (eights l v0 v1 v2 0)
+unfolding take
+eights-two true v0 v1 v2 x = refl
+eights-two false v0 v1 v2 x = refl
+
+rest-by : (a : Alphabet) (r : ℕ) → r ≤ 3 → (x0 x1 x2 : ℕ)
+    → (all_some a [ cond (ltb 0 r) x0 65, cond (ltb 1 r) x1 65, cond (ltb 2 r) x2 65, 65 ]
+        ≡ all_some a (take r [ x0, x1, x2 ]))
+      × (take (3 * r / 4) (eights a.lsb (six a (cond (ltb 0 r) x0 65)) (six a (cond (ltb 1 r) x1 65))
+                            (six a (cond (ltb 2 r) x2 65)) (six a 65))
+         ≡ raw a (take r [ x0, x1, x2 ]))
+unfolding take
+rest-by a zero _ x0 x1 x2 =
+    let s : ltb (a.value 65) 64 ≡ true = grind a.a-is-some in (rw s refl, refl)
+rest-by a (suc zero) _ x0 x1 x2 =
+    let s : ltb (a.value 65) 64 ≡ true = grind a.a-is-some in (rw s refl, refl)
+rest-by a (suc (suc zero)) _ x0 x1 x2 =
+    let s : ltb (a.value 65) 64 ≡ true = grind a.a-is-some in
+    (rw s refl, eights-one a.lsb (six a x0) (six a x1) (six a 65) (six a 65))
+rest-by a (suc (suc (suc zero))) _ x0 x1 x2 =
+    let s : ltb (a.value 65) 64 ≡ true = grind a.a-is-some in
+    (rw s refl, eights-two a.lsb (six a x0) (six a x1) (six a x2) (six a 65))
+rest-by a (suc (suc (suc (suc r)))) h x0 x1 x2 = absurd (omega h)
+
+pub rest-chars : (a : Alphabet) (src : List ℕ) (at rem c0 c1 c2 : ℕ) → rem ≤ 3 → at + rem ≤ length src
+    → c0 ≡ cond (ltb 0 rem) (get_or src at 0) 65
+    → c1 ≡ cond (ltb 1 rem) (get_or src (at + 1) 0) 65
+    → c2 ≡ cond (ltb 2 rem) (get_or src (at + 2) 0) 65
+    → (all_some a [ c0, c1, c2, 65 ] ≡ all_some a (take rem (drop at src)))
+      × (take (3 * rem / 4) (eights a.lsb (six a c0) (six a c1) (six a c2) (six a 65))
+         ≡ raw a (take rem (drop at src)))
+rest-chars a src at rem c0 c1 c2 small fits e0 e1 e2 =
+    let d = drop at src in
+    let z : at + 0 ≡ at = omega in
+    let g0 : get_or d 0 0 ≡ get_or src at 0 = get_or-drop at src 0 0 ∙ ap (λ m. get_or src m 0) z in
+    let g1 : get_or d 1 0 ≡ get_or src (at + 1) 0 = get_or-drop at src 1 0 in
+    let g2 : get_or d 2 0 ≡ get_or src (at + 2) 0 = get_or-drop at src 2 0 in
+    let room : rem ≤ length d = rw (length-drop at src) (omega fits) in
+    let front : take rem d ≡ take rem [ get_or src at 0, get_or src (at + 1) 0, get_or src (at + 2) 0 ] =
+      rw (← g0, ← g1, ← g2) (take-front rem d small room) in
+    rw (e0, e1, e2, front) (rest-by a rem small (get_or src at 0) (get_or src (at + 1) 0) (get_or src (at + 2) 0))
+
+-- ---- Comparing the last group
+
+snoc-eq : (xs ys : List ℕ) (x y : ℕ) → length xs ≡ length ys → xs ++ [ x ] ≡ ys ++ [ y ] → (xs ≡ ys) × (x ≡ y)
+snoc-eq [] [] x y _ e = (refl, cc only (e))
+snoc-eq [] (b ∷ ys) x y h _ = absurd (omega h)
+snoc-eq (a ∷ xs) [] x y h _ = absurd (omega h)
+snoc-eq (a ∷ xs) (b ∷ ys) x y h e =
+    let head : a ≡ b = cc only (e) in
+    let rest : xs ++ [ x ] ≡ ys ++ [ y ] = cc only (e) in
+    let more = snoc-eq xs ys x y (omega h) rest in
+    (cc only (head, more.0), more.1)
+
+pub compare-step : (buf enc : List ℕ) (es t m acc x y : ℕ) → t < m → m ≤ length buf → es + m ≤ length enc
+    → get_elem? buf t ≡ some x → get_elem? enc (es + t) ≡ some y
+    → ((acc ≡ 0) ↔ (take t buf ≡ take t (drop es enc)))
+    → (bit_or acc (bit_xor x y) ≡ 0) ↔ (take (t + 1) buf ≡ take (t + 1) (drop es enc))
+compare-step buf enc es t m acc x y below room fits fx fy was =
+    let d = drop es enc in
+    let inside : t < length d = rw (length-drop es enc) (omega (below, fits)) in
+    let gy : get_or d t 0 ≡ y = get_or-drop es enc t 0 ∙ got enc (es + t) y fy in
+    let fd : get_elem? d t ≡ some y = rw (← gy) (get_elem?-eq-get_or d 0 inside) in
+    let tb : take (t + 1) buf ≡ take t buf ++ [ x ] = take_next buf t fx in
+    let td : take (t + 1) d ≡ take t d ++ [ y ] = take_next d t fd in
+    let la : length (take t buf) ≡ t = length-take_of_le t buf (omega (below, room)) in
+    let lb : length (take t d) ≡ t = length-take_of_le t d (omega inside) in
+    (λ z.
+       let both = (bit_or-eq-zero_iff acc (bit_xor x y)).0 z in
+       let same : x ≡ y = (bit_xor-eq-zero_iff x y).0 both.1 in
+       tb ∙ ap (λ it. it ++ [ x ]) (was.0 both.0) ∙ ap (λ v. take t d ++ [ v ]) same ∙ sym td,
+     λ e.
+       let parts = snoc-eq (take t buf) (take t d) x y (la ∙ sym lb) (sym tb ∙ e ∙ td) in
+       rw (was.1 parts.0, parts.1, bit_xor_self y) refl)
+
+-- ---- Whole groups
+
+pub and-assoc : (p q r : Bool) → p && (q && r) ≡ (p && q) && r
+and-assoc true q r = refl
+and-assoc false q r = refl
+
+and-iff : (p q : Bool) → ((p && q) ≡ true) ↔ ((p ≡ true) × (q ≡ true))
+and-iff true true = (λ _. (refl, refl), λ _. refl)
+and-iff true false = (λ h. absurd (cc only (h)), λ h. h.1)
+and-iff false q = (λ h. absurd (cc only (h)), λ h. h.0)
+
+pub flag-iff : (c : Bool) (e : ℕ) → e ≡ cond c 0 1 → (e ≡ 0) ↔ (c ≡ true)
+flag-iff true e h = (λ _. refl, λ _. h)
+flag-iff false e h = (λ z. absurd (omega (h, z)), λ t. absurd (cc only (t)))
+
+pub join-iff : (err e : ℕ) (p g : Bool) → ((err ≡ 0) ↔ (p ≡ true)) → ((e ≡ 0) ↔ (g ≡ true))
+    → (bit_or err e ≡ 0) ↔ ((p && g) ≡ true)
+join-iff err e p g was ge =
+    (λ z. let b = (bit_or-eq-zero_iff err e).0 z in (and-iff p g).1 (was.0 b.0, ge.0 b.1),
+     λ t. let q = (and-iff p g).0 t in (bit_or-eq-zero_iff err e).1 (was.1 q.0, ge.1 q.1))
+
+pub all_some-append : (a : Alphabet) (xs ys : List ℕ) → all_some a (xs ++ ys) ≡ all_some a xs && all_some a ys
+all_some-append a [] ys = refl
+all_some-append a (x ∷ xs) ys =
+    ap (λ b. ltb (a.value x) 64 && b) (all_some-append a xs ys)
+    ∙ and-assoc (ltb (a.value x) 64) (all_some a xs) (all_some a ys)
+
+pub raw-append : (a : Alphabet) (xs ys : List ℕ) → length xs % 4 ≡ 0 → raw a (xs ++ ys) ≡ raw a xs ++ raw a ys
+raw-append a [] ys h = refl
+raw-append a (x0 ∷ []) ys h = absurd (omega h)
+raw-append a (x0 ∷ x1 ∷ []) ys h = absurd (omega h)
+raw-append a (x0 ∷ x1 ∷ x2 ∷ []) ys h = absurd (omega h)
+raw-append a (x0 ∷ x1 ∷ x2 ∷ x3 ∷ xs) ys h =
+    let e = eights a.lsb (six a x0) (six a x1) (six a x2) (six a x3) in
+    ap (λ it. e ++ it) (raw-append a xs ys (omega h)) ∙ sym (append_assoc e (raw a xs) (raw a ys))
+
+snoc4 : (l : List ℕ) (c0 c1 c2 c3 : ℕ) → (((l ++ [ c0 ]) ++ [ c1 ]) ++ [ c2 ]) ++ [ c3 ] ≡ l ++ [ c0, c1, c2, c3 ]
+snoc4 [] c0 c1 c2 c3 = refl
+snoc4 (x ∷ l) c0 c1 c2 c3 = ap (λ it. x ∷ it) (snoc4 l c0 c1 c2 c3)
+
+take-step : (l : List ℕ) (n x m : ℕ) → get_elem? l n ≡ some x → m ≡ n + 1 → take m l ≡ take n l ++ [ x ]
+take-step l n x m found e = ap (λ k. take k l) e ∙ take_next l n found
+
+pub take-four : (l : List ℕ) (i c0 c1 c2 c3 : ℕ)
+    → get_elem? l (4 * i) ≡ some c0 → get_elem? l (4 * i + 1) ≡ some c1
+    → get_elem? l (4 * i + 2) ≡ some c2 → get_elem? l (4 * i + 3) ≡ some c3
+    → take (4 * (i + 1)) l ≡ take (4 * i) l ++ [ c0, c1, c2, c3 ]
+take-four l i c0 c1 c2 c3 f0 f1 f2 f3 =
+    take-step l (4 * i + 3) c3 (4 * (i + 1)) f3 omega
+    ∙ ap (λ it. it ++ [ c3 ]) (take-step l (4 * i + 2) c2 (4 * i + 3) f2 omega)
+    ∙ ap (λ it. (it ++ [ c2 ]) ++ [ c3 ]) (take-step l (4 * i + 1) c1 (4 * i + 2) f1 omega)
+    ∙ ap (λ it. ((it ++ [ c1 ]) ++ [ c2 ]) ++ [ c3 ]) (take-step l (4 * i) c0 (4 * i + 1) f0 omega)
+    ∙ snoc4 (take (4 * i) l) c0 c1 c2 c3
+
+pub three-of : (l : List ℕ) (x0 x1 x2 : ℕ) → length l ≡ 3
+    → get_elem? l 0 ≡ some x0 → get_elem? l 1 ≡ some x1 → get_elem? l 2 ≡ some x2 → [ x0, x1, x2 ] ≡ l
+three-of [] x0 x1 x2 h _ _ _ = absurd (omega h)
+three-of (y0 ∷ []) x0 x1 x2 h _ _ _ = absurd (omega h)
+three-of (y0 ∷ y1 ∷ []) x0 x1 x2 h _ _ _ = absurd (omega h)
+three-of (y0 ∷ y1 ∷ y2 ∷ []) x0 x1 x2 h f0 f1 f2 = cc only (f0, f1, f2)
+three-of (y0 ∷ y1 ∷ y2 ∷ y3 ∷ l) x0 x1 x2 h _ _ _ = absurd (omega h)
+
+take-three : (x0 x1 x2 x3 : ℕ) → take 3 [ x0, x1, x2, x3 ] ≡ [ x0, x1, x2 ]
+unfolding take
+take-three x0 x1 x2 x3 = refl
+
+-- What a write of `n` characters at `at` leaves.
+pub put-parts : (old new g : List ℕ) (at n : ℕ) → at + n ≤ length old → n ≤ length g
+    → new ≡ take at old ++ take n g ++ drop (at + n) old
+    → (length new ≡ length old) × (take (at + n) new ≡ take at old ++ take n g) × (drop (at + n) new ≡ drop (at + n) old)
+put-parts old new g at n room fits is =
+    let front = take at old ++ take n g in
+    let size : length front ≡ at + n =
+      length-append (take at old) (take n g)
+      ∙ ap (λ m. m + length (take n g)) (length-take_of_le at old (omega room))
+      ∙ ap (λ m. at + m) (length-take_of_le n g fits) in
+    (rw (is, length-append front (drop (at + n) old), length-drop (at + n) old, size) (omega room),
+     ap (take (at + n)) is ∙ ap (λ m. take m (front ++ drop (at + n) old)) (sym size) ∙ take_left front (drop (at + n) old),
+     ap (drop (at + n)) is ∙ ap (λ m. drop m (front ++ drop (at + n) old)) (sym size) ∙ drop_left front (drop (at + n) old))
+
+pub block-step : (a : Alphabet) (text old new start bytes : List ℕ) (ok0 : Bool) (i c0 c1 c2 c3 x0 x1 x2 e err err' : ℕ)
+    → 3 * i + 3 ≤ length old
+    → get_elem? text (4 * i) ≡ some c0 → get_elem? text (4 * i + 1) ≡ some c1
+    → get_elem? text (4 * i + 2) ≡ some c2 → get_elem? text (4 * i + 3) ≡ some c3
+    → e ≡ cond (all_some a [ c0, c1, c2, c3 ]) 0 1
+    → (e ≡ 0 → bytes ≡ eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3))
+    → length bytes ≡ 3
+    → get_elem? bytes 0 ≡ some x0 → get_elem? bytes 1 ≡ some x1 → get_elem? bytes 2 ≡ some x2
+    → new ≡ take (3 * i) old ++ take 3 [ x0, x1, x2, 0 ] ++ drop (3 * i + 3) old
+    → err' ≡ bit_or err e
+    → drop (3 * i) old ≡ drop (3 * i) start
+    → ((err ≡ 0) ↔ ((ok0 && all_some a (take (4 * i) text)) ≡ true))
+    → (err ≡ 0 → take (3 * i) old ≡ raw a (take (4 * i) text))
+    → (length new ≡ length old)
+      × (drop (3 * (i + 1)) new ≡ drop (3 * (i + 1)) start)
+      × ((err' ≡ 0) ↔ ((ok0 && all_some a (take (4 * (i + 1)) text)) ≡ true))
+      × (err' ≡ 0 → take (3 * (i + 1)) new ≡ raw a (take (4 * (i + 1)) text))
+block-step a text old new start bytes ok0 i c0 c1 c2 c3 x0 x1 x2 e err err' room f0 f1 f2 f3 ee be lb b0 b1 b2 written
+    eo keep was done =
+    let parts = put-parts old new [ x0, x1, x2, 0 ] (3 * i) 3 room omega written in
+    let tf = take-four text i c0 c1 c2 c3 f0 f1 f2 f3 in
+    let n3 : 3 * (i + 1) ≡ 3 * i + 3 = omega in
+    let g = all_some a [ c0, c1, c2, c3 ] in
+    let sa : all_some a (take (4 * (i + 1)) text) ≡ all_some a (take (4 * i) text) && g =
+      ap (all_some a) tf ∙ all_some-append a (take (4 * i) text) [ c0, c1, c2, c3 ] in
+    let fits : 4 * i ≤ length text = omega (at_bound text (4 * i) f0) in
+    let whole : length (take (4 * i) text) % 4 ≡ 0 = rw (length-take_of_le (4 * i) text fits) omega in
+    (parts.0,
+     ap (λ m. drop m new) n3 ∙ parts.2 ∙ sym (drop-drop 3 (3 * i) old) ∙ ap (drop 3) keep
+       ∙ drop-drop 3 (3 * i) start ∙ ap (λ m. drop m start) (sym n3),
+     rw (eo, sa, and-assoc ok0 (all_some a (take (4 * i) text)) g)
+       (join-iff err e (ok0 && all_some a (take (4 * i) text)) g was (flag-iff g e ee)),
+     λ z.
+       let b = (bit_or-eq-zero_iff err e).0 (sym eo ∙ z) in
+       let xs : [ x0, x1, x2 ] ≡ eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3) =
+         three-of bytes x0 x1 x2 lb b0 b1 b2 ∙ be b.1 in
+       ap (λ m. take m new) n3 ∙ parts.1
+       ∙ ap (λ it. it ++ take 3 [ x0, x1, x2, 0 ]) (done b.0)
+       ∙ ap (λ it. raw a (take (4 * i) text) ++ it) (take-three x0 x1 x2 0 ∙ xs)
+       ∙ ap (λ it. raw a (take (4 * i) text) ++ it)
+           (sym (append-nil (eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3))))
+       ∙ sym (raw-append a (take (4 * i) text) [ c0, c1, c2, c3 ] whole)
+       ∙ ap (raw a) (sym tf))
+
+-- A character that no write has reached yet.
+pub same-at : (x y : List ℕ) (n k v : ℕ) → drop n x ≡ drop n y → n ≤ k → get_elem? x k ≡ some v → get_elem? y k ≡ some v
+same-at x y n k v keep past found =
+    let inside : k < length x = at_bound x k found in
+    let lengths : length x - n ≡ length y - n = sym (length-drop n x) ∙ ap length keep ∙ length-drop n y in
+    let there : k < length y = omega (lengths, inside, past) in
+    let back : n + (k - n) ≡ k = omega past in
+    let gx : get_or x k 0 ≡ v = got x k v found in
+    let gy : get_or y k 0 ≡ get_or x k 0 =
+      ap (λ m. get_or y m 0) (sym back) ∙ sym (get_or-drop n y (k - n) 0) ∙ ap (λ l. get_or l (k - n) 0) (sym keep)
+      ∙ get_or-drop n x (k - n) 0 ∙ ap (λ m. get_or x m 0) back in
+    get_elem?-eq-get_or y 0 there ∙ ap some (gy ∙ gx)
+
+pub length-unpad : (a : Alphabet) (text : List ℕ) → length (unpad a text) ≤ length text
+length-unpad a text = by a.padded refl
+  where
+    by : (p : Bool) → a.padded ≡ p → length (unpad a text) ≤ length text
+    by true e = rw (e, length-take_of_le (length text - pad_count text) text omega) omega
+    by false e = rw e omega
+
+-- ---- The whole text
+
+pub unpad-take : (a : Alphabet) (text : List ℕ) → unpad a text ≡ take (length (unpad a text)) text
+unpad-take a text = by a.padded refl
+  where
+    by : (p : Bool) → a.padded ≡ p → unpad a text ≡ take (length (unpad a text)) text
+    by true e =
+        let m = length text - pad_count text in
+        rw (e, length-take_of_le m text omega) refl
+    by false e = rw e (sym (take_of_length-le text omega))
+
+length-eights : (l : Bool) (v0 v1 v2 v3 : ℕ) → length (eights l v0 v1 v2 v3) ≡ 3
+length-eights true v0 v1 v2 v3 = refl
+length-eights false v0 v1 v2 v3 = refl
+
+pub length-raw : (a : Alphabet) (xs : List ℕ) → length (raw a xs) ≡ decoded_len (length xs)
+length-raw a [] = refl
+length-raw a (c0 ∷ []) = refl
+length-raw a (c0 ∷ c1 ∷ []) =
+    length-take_of_le 1 (eights a.lsb (six a c0) (six a c1) 0 0)
+      (rw (length-eights a.lsb (six a c0) (six a c1) 0 0) omega)
+length-raw a (c0 ∷ c1 ∷ c2 ∷ []) =
+    length-take_of_le 2 (eights a.lsb (six a c0) (six a c1) (six a c2) 0)
+      (rw (length-eights a.lsb (six a c0) (six a c1) (six a c2) 0) omega)
+length-raw a (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) =
+    let e = eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3) in
+    let n : length (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) ≡ length rest + 4 = omega in
+    rw (length-append e (raw a rest), length-eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3),
+        length-raw a rest, n)
+      omega
+
+-- The text without padding: whole groups of four, and then the last group.
+pub unpad-split : (a : Alphabet) (src : List ℕ) (len full rem : ℕ)
+    → len ≡ length (unpad a src) → full ≡ len / 4 → rem ≡ len - 4 * full
+    → (take (4 * full) (unpad a src) ≡ take (4 * full) src)
+      × (drop (4 * full) (unpad a src) ≡ take rem (drop (4 * full) src))
+      × (unpad a src ≡ take (4 * full) src ++ take rem (drop (4 * full) src))
+unpad-split a src len full rem size f r =
+    let u = unpad a src in
+    let ut : u ≡ take len src = unpad-take a src ∙ ap (λ m. take m src) (sym size) in
+    let front : take (4 * full) u ≡ take (4 * full) src =
+      ap (take (4 * full)) ut ∙ take-take (4 * full) len src ∙ ap (λ m. take m src) (min-eq_left (omega f)) in
+    let back : drop (4 * full) u ≡ take rem (drop (4 * full) src) =
+      ap (drop (4 * full)) ut ∙ drop-take (4 * full) len src ∙ ap (λ m. take m (drop (4 * full) src)) (sym r) in
+    (front, back,
+     sym (take-append-drop (4 * full) u) ∙ ap (λ it. it ++ drop (4 * full) u) front ∙ ap (λ it. take (4 * full) src ++ it) back)
+
+regroup : (o x r n : Bool) → (o && (x && r)) && n ≡ (o && x) && (r && n)
+regroup true true r n = refl
+regroup true false r n = refl
+regroup false x r n = refl
+
+-- The error flag of the decoder is 0 exactly when the groups can be read.
+pub groups-flag : (a : Alphabet) (src : List ℕ) (ok0 : Bool) (len full rem err e : ℕ)
+    → ok0 ≡ (not a.padded || pad_ok src)
+    → len ≡ length (unpad a src) → full ≡ len / 4 → rem ≡ len - 4 * full
+    → ((err ≡ 0) ↔ ((ok0 && all_some a (take (4 * full) src)) ≡ true))
+    → e ≡ cond (all_some a (take rem (drop (4 * full) src)) && not (eqb rem 1)) 0 1
+    → (bit_or err e ≡ 0) ↔ (groups_ok a src ≡ true)
+groups-flag a src ok0 len full rem err e o size f r was ee =
+    let parts = unpad-split a src len full rem size f r in
+    let x = all_some a (take (4 * full) src) in
+    let y = all_some a (take rem (drop (4 * full) src)) in
+    let all : all_some a (unpad a src) ≡ x && y =
+      ap (all_some a) parts.2 ∙ all_some-append a (take (4 * full) src) (take rem (drop (4 * full) src)) in
+    let last : eqb (length (unpad a src) % 4) 1 ≡ eqb rem 1 = ap (λ m. eqb m 1) (omega (size, f, r)) in
+    let g : groups_ok a src ≡ (ok0 && x) && (y && not (eqb rem 1)) =
+      rw (← o, all, last) (regroup ok0 x y (not (eqb rem 1))) in
+    rw g (join-iff err e (ok0 && x) (y && not (eqb rem 1)) was (flag-iff (y && not (eqb rem 1)) e ee))
+
+take-short : (n x0 x1 x2 : ℕ) → n ≤ 3 → take n [ x0, x1, x2, 0 ] ≡ take n [ x0, x1, x2 ]
+unfolding take
+take-short zero x0 x1 x2 _ = refl
+take-short (suc zero) x0 x1 x2 _ = refl
+take-short (suc (suc zero)) x0 x1 x2 _ = refl
+take-short (suc (suc (suc zero))) x0 x1 x2 _ = refl
+take-short (suc (suc (suc (suc n)))) x0 x1 x2 h = absurd (omega h)
+
+-- What the slice holds at the end.
+pub finish : (a : Alphabet) (src D new start last : List ℕ) (len full dlen rem err e l0 l1 l2 : ℕ)
+    → len ≡ length (unpad a src) → full ≡ len / 4 → dlen ≡ decoded_len len → rem ≡ len - 4 * full
+    → dlen ≤ length start → length D ≡ length start
+    → drop (3 * full) D ≡ drop (3 * full) start
+    → (err ≡ 0 → take (3 * full) D ≡ raw a (take (4 * full) src))
+    → (e ≡ 0 → take (3 * rem / 4) last ≡ raw a (take rem (drop (4 * full) src)))
+    → length last ≡ 3 → get_elem? last 0 ≡ some l0 → get_elem? last 1 ≡ some l1 → get_elem? last 2 ≡ some l2
+    → new ≡ take (3 * full) D ++ take (dlen - 3 * full) [ l0, l1, l2, 0 ] ++ drop (3 * full + (dlen - 3 * full)) D
+    → (length new ≡ length start) × (drop dlen new ≡ drop dlen start)
+      × (bit_or err e ≡ 0
+         → (new ≡ raw a (unpad a src) ++ drop dlen start) × (take dlen new ≡ raw a (unpad a src))
+           × (length (raw a (unpad a src)) ≡ dlen))
+finish a src D new start last len full dlen rem err e l0 l1 l2 size f dl r room same keep done le lb b0 b1 b2 written =
+    let n = dlen - 3 * full in
+    let nr : n ≡ 3 * rem / 4 = omega (size, f, dl, r) in
+    let e3 : 3 * full + n ≡ dlen = omega (size, f, dl, r) in
+    let parts = put-parts D new [ l0, l1, l2, 0 ] (3 * full) n (omega (room, same, e3)) omega written in
+    let dropped : drop dlen new ≡ drop dlen start =
+      ap (λ m. drop m new) (sym e3) ∙ parts.2 ∙ sym (drop-drop n (3 * full) D) ∙ ap (drop n) keep
+      ∙ drop-drop n (3 * full) start ∙ ap (λ m. drop m start) e3 in
+    (parts.0 ∙ same, dropped,
+     λ z.
+       let b = (bit_or-eq-zero_iff err e).0 z in
+       let split = unpad-split a src len full rem size f r in
+       let tn : take n [ l0, l1, l2, 0 ] ≡ raw a (take rem (drop (4 * full) src)) =
+         take-short n l0 l1 l2 (omega nr) ∙ ap (take n) (three-of last l0 l1 l2 lb b0 b1 b2)
+         ∙ ap (λ m. take m last) nr ∙ le b.1 in
+       let whole : length (take (4 * full) src) % 4 ≡ 0 =
+         rw (length-take_of_le (4 * full) src (omega (size, f, length-unpad a src))) omega in
+       let raw-u : raw a (unpad a src) ≡ raw a (take (4 * full) src) ++ raw a (take rem (drop (4 * full) src)) =
+         ap (raw a) split.2 ∙ raw-append a (take (4 * full) src) (take rem (drop (4 * full) src)) whole in
+       let tk : take dlen new ≡ raw a (unpad a src) =
+         ap (λ m. take m new) (sym e3) ∙ parts.1 ∙ ap (λ it. it ++ take n [ l0, l1, l2, 0 ]) (done b.0)
+         ∙ ap (λ it. raw a (take (4 * full) src) ++ it) tn ∙ sym raw-u in
+       (sym (take-append-drop dlen new) ∙ ap (λ it. it ++ drop dlen new) tk ∙ ap (λ it. raw a (unpad a src) ++ it) dropped,
+        tk,
+        length-raw a (unpad a src) ∙ ap decoded_len (sym size) ∙ sym dl))
+
+-- ---- Past the checks of the length
+
+pub first-ok : (p : Bool) (n : ℕ) → (p ≡ false) ⊎ (n % 4 ≡ 0) → (p && not (eqb (n % 4) 0)) ≡ false
+first-ok false n _ = refl
+first-ok true n (inl h) = absurd (cc only (h))
+first-ok true n (inr h) = rw h refl
+
+pub false-of : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+false-of true h = absurd (h refl)
+false-of false h = refl
+
+pub ends : (a : Alphabet) (src D new start last : List ℕ) (len full i dlen err e err' l0 l1 l2 : ℕ)
+    → (a.padded && not (eqb (length src % 4) 0)) ≡ false
+    → len ≡ length (unpad a src) → full ≡ len / 4 → dlen ≡ decoded_len len → dlen ≤ length start
+    → i ≤ full → full ≤ i
+    → length D ≡ length start
+    → drop (3 * i) D ≡ drop (3 * i) start
+    → ((err ≡ 0) ↔ (((not a.padded || pad_ok src) && all_some a (take (4 * i) src)) ≡ true))
+    → (err ≡ 0 → take (3 * i) D ≡ raw a (take (4 * i) src))
+    → e ≡ cond (all_some a (take (len - 4 * full) (drop (4 * full) src)) && not (eqb (len - 4 * full) 1)) 0 1
+    → (e ≡ 0 → take (3 * (len - 4 * full) / 4) last ≡ raw a (take (len - 4 * full) (drop (4 * full) src)))
+    → length last ≡ 3 → get_elem? last 0 ≡ some l0 → get_elem? last 1 ≡ some l1 → get_elem? last 2 ≡ some l2
+    → new ≡ take (3 * full) D ++ take (dlen - 3 * full) [ l0, l1, l2, 0 ] ++ drop (3 * full + (dlen - 3 * full)) D
+    → err' ≡ bit_or err e
+    → (decode a (length start) src
+         ≡ cond (groups_ok a src && last_matches a src (raw a (unpad a src))) (Ok (raw a (unpad a src))) (Err InvalidEncoding))
+      × (written a (length start) src ≡ dlen)
+      × (length new ≡ length start) × (drop dlen new ≡ drop dlen start)
+      × ((err' ≡ 0) ↔ (groups_ok a src ≡ true))
+      × (err' ≡ 0
+         → (new ≡ raw a (unpad a src) ++ drop dlen start) × (take dlen new ≡ raw a (unpad a src))
+           × (length (raw a (unpad a src)) ≡ dlen))
+ends a src D new start last len full i dlen err e err' l0 l1 l2 first size f dl room up down same keep was done
+    ee le lb b0 b1 b2 written eo =
+    let at : i ≡ full = omega (up, down) in
+    let keep' : drop (3 * full) D ≡ drop (3 * full) start =
+      ap (λ m. drop (3 * m) D) (sym at) ∙ keep ∙ ap (λ m. drop (3 * m) start) at in
+    let was' : (err ≡ 0) ↔ (((not a.padded || pad_ok src) && all_some a (take (4 * full) src)) ≡ true) =
+      subst (λ m. (err ≡ 0) ↔ (((not a.padded || pad_ok src) && all_some a (take (4 * m) src)) ≡ true)) at was in
+    let done' : err ≡ 0 → take (3 * full) D ≡ raw a (take (4 * full) src) =
+      subst (λ m. err ≡ 0 → take (3 * m) D ≡ raw a (take (4 * m) src)) at done in
+    let size' : decoded_len (length (unpad a src)) ≡ dlen = ap decoded_len (sym size) ∙ sym dl in
+    let fits : ltb (length start) (decoded_len (length (unpad a src))) ≡ false = rw size' (grind room) in
+    let fin = finish a src D new start last len full dlen (len - 4 * full) err e l0 l1 l2 size f dl refl room same keep'
+      done' le lb b0 b1 b2 written in
+    let flag = groups-flag a src (not a.padded || pad_ok src) len full (len - 4 * full) err e refl size f refl was' ee in
+    (rw (first, fits) refl,
+     rw (first, fits) size',
+     fin.0, fin.1,
+     rw eo flag,
+     λ z. fin.2 (sym eo ∙ z))
+
+pub drop-more : (x y : List ℕ) (n m : ℕ) → drop n x ≡ drop n y → n ≤ m → drop m x ≡ drop m y
+drop-more x y n m keep le =
+    let e : n + (m - n) ≡ m = omega le in
+    ap (λ k. drop k x) (sym e) ∙ sym (drop-drop (m - n) n x) ∙ ap (drop (m - n)) keep ∙ drop-drop (m - n) n y
+    ∙ ap (λ k. drop k y) e
+
+-- The same for a text decoded in place: the last group is read from the buffer, where no byte was written yet.
+pub lax-ends : (a : Alphabet) (S D last : List ℕ) (len full i dlen err e err' : ℕ)
+    → (a.padded && not (eqb (length S % 4) 0)) ≡ false
+    → len ≡ length (unpad a S) → full ≡ len / 4 → dlen ≡ decoded_len len
+    → i ≤ full → full ≤ i
+    → length D ≡ length S
+    → drop (3 * i) D ≡ drop (3 * i) S
+    → ((err ≡ 0) ↔ (((not a.padded || pad_ok S) && all_some a (take (4 * i) S)) ≡ true))
+    → (err ≡ 0 → take (3 * i) D ≡ raw a (take (4 * i) S))
+    → e ≡ cond (all_some a (take (len - 4 * full) (drop (4 * full) D)) && not (eqb (len - 4 * full) 1)) 0 1
+    → (e ≡ 0 → take (3 * (len - 4 * full) / 4) last ≡ raw a (take (len - 4 * full) (drop (4 * full) D)))
+    → err' ≡ bit_or err e
+    → (decode_lax a S ≡ cond (groups_ok a S) (Some (raw a (unpad a S))) None)
+      × ((err' ≡ 0) ↔ (groups_ok a S ≡ true))
+      × (¬ (err' ≡ 0) → (written_in_place a S ≡ 3 * full) × (drop (3 * full) D ≡ drop (3 * full) S))
+      × (err' ≡ 0 → (new : List ℕ) (l0 l1 l2 : ℕ)
+         → length last ≡ 3 → get_elem? last 0 ≡ some l0 → get_elem? last 1 ≡ some l1 → get_elem? last 2 ≡ some l2
+         → new ≡ take (3 * full) D ++ take (dlen - 3 * full) [ l0, l1, l2, 0 ] ++ drop (3 * full + (dlen - 3 * full)) D
+         → (written_in_place a S ≡ dlen) × (length new ≡ length S) × (drop dlen new ≡ drop dlen S)
+           × (new ≡ raw a (unpad a S) ++ drop dlen S) × (take dlen new ≡ raw a (unpad a S))
+           × (length (raw a (unpad a S)) ≡ dlen))
+lax-ends a S D last len full i dlen err e err' first size f dl up down same keep was done ee le eo =
+    let at : i ≡ full = omega (up, down) in
+    let keep' : drop (3 * full) D ≡ drop (3 * full) S =
+      ap (λ m. drop (3 * m) D) (sym at) ∙ keep ∙ ap (λ m. drop (3 * m) S) at in
+    let was' : (err ≡ 0) ↔ (((not a.padded || pad_ok S) && all_some a (take (4 * full) S)) ≡ true) =
+      subst (λ m. (err ≡ 0) ↔ (((not a.padded || pad_ok S) && all_some a (take (4 * m) S)) ≡ true)) at was in
+    let done' : err ≡ 0 → take (3 * full) D ≡ raw a (take (4 * full) S) =
+      subst (λ m. err ≡ 0 → take (3 * m) D ≡ raw a (take (4 * m) S)) at done in
+    let r = len - 4 * full in
+    let d4 : drop (4 * full) D ≡ drop (4 * full) S = drop-more D S (3 * full) (4 * full) keep' omega in
+    let ee' : e ≡ cond (all_some a (take r (drop (4 * full) S)) && not (eqb r 1)) 0 1 =
+      subst (λ l. e ≡ cond (all_some a (take r l) && not (eqb r 1)) 0 1) d4 ee in
+    let le' : e ≡ 0 → take (3 * r / 4) last ≡ raw a (take r (drop (4 * full) S)) =
+      subst (λ l. e ≡ 0 → take (3 * r / 4) last ≡ raw a (take r l)) d4 le in
+    let flag = groups-flag a S (not a.padded || pad_ok S) len full r err e refl size f refl was' ee' in
+    (rw first refl,
+     rw eo flag,
+     λ ne.
+       let bad : groups_ok a S ≡ false = false-of (groups_ok a S) (λ t. ne (eo ∙ flag.1 t)) in
+       (rw (first, bad) (omega (size, f)), keep'),
+     λ z new l0 l1 l2 lb b0 b1 b2 written.
+       let good : groups_ok a S ≡ true = flag.0 (sym eo ∙ z) in
+       let room : dlen ≤ length S = omega (dl, size, length-unpad a S) in
+       let fin = finish a S D new S last len full dlen r err e l0 l1 l2 size f dl refl room same keep' done' le' lb b0 b1 b2
+         written in
+       let ok = fin.2 (sym eo ∙ z) in
+       (rw (first, good) ok.2, fin.0, fin.1, ok.0, ok.1, ok.2))

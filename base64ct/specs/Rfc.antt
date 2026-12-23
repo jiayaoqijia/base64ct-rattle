@@ -1,0 +1,211 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The definitions: Base64 of RFC 4648, sections 4 and 5, as the Rust crate `base64ct` writes and reads it, with the
+-- other alphabets of the crate: those of bcrypt, crypt(3) and PBKDF2's modular crypt format.
+--
+-- A byte is a number below 256, and a text is the list of its bytes. This file and `Alphabets.antt` are all that a
+-- reader has to compare with the standard and the documentation of the crate. `Lemmas` proves what follows for callers:
+-- that `decode` gives back what `encode` wrote, and accepts no other text.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base64ct.types use CR, CRLF, Error, InvalidEncoding, InvalidLength, LF, line_ending-LineEnding as LineEnding
+from Rattle.core.specs.Traits.Cmp use text_eq
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, min
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- ---- Alphabets
+
+-- An alphabet: the character of each value below 64, the value of each character (64 if it is none), whether the
+-- low bits of a byte come first, and whether the text is padded with `=` to whole groups of four.
+--
+-- The laws say that the two tables are inverse to each other on bytes, that every character is ASCII, that `=` is
+-- not one of them, and that `A` is (the crate fills a short group with `A`). `Alphabets.antt` gives the alphabets of
+-- the crate, and proves the laws by trying each value.
+pub record Alphabet : Type 0 where
+  pub sym : ℕ → ℕ
+  pub value : ℕ → ℕ
+  pub lsb : Bool
+  pub padded : Bool
+  pub value-sym : (v : ℕ) → v < 64 → value (sym v) ≡ v
+  pub sym-value : (c : ℕ) → c < 256 → value c < 64 → sym (value c) ≡ c
+  pub value-small : (c : ℕ) → value c ≤ 64
+  pub sym-ascii : (v : ℕ) → v < 64 → sym v < 128
+  pub pad-is-none : value 61 ≡ 64
+  pub a-is-some : value 65 < 64
+
+-- ---- Encoding
+
+-- The four values of six bits in three bytes. The high bits come first, as in RFC 4648, or for `lsb` the low bits.
+abbrev pub sixes : (lsb : Bool) → (b0 b1 b2 : ℕ) → List ℕ
+sixes false b0 b1 b2 = [ b0 / 4, (b0 % 4) * 16 + b1 / 16, (b1 % 16) * 4 + b2 / 64, b2 % 64 ]
+sixes true b0 b1 b2 = [ b0 % 64, (b1 % 16) * 4 + b0 / 64, (b2 % 4) * 16 + b1 / 16, b2 / 4 ]
+
+-- The four characters of three bytes.
+abbrev pub quad : Alphabet → (b0 b1 b2 : ℕ) → List ℕ
+quad a b0 b1 b2 = map a.sym (sixes a.lsb b0 b1 b2)
+
+-- `=`, as many times as asked.
+abbrev pub pads : ℕ → List ℕ
+pads zero = []
+pads (suc n) = 61 ∷ pads n
+
+-- The text of some bytes. A last group of one or two bytes is filled with zeros, and gives two or three characters,
+-- and then `==` or `=` if the alphabet pads.
+abbrev pub encode : Alphabet → List ℕ → List ℕ
+encode a [] = []
+encode a (b0 ∷ []) = take 2 (quad a b0 0 0) ++ cond a.padded (pads 2) []
+encode a (b0 ∷ b1 ∷ []) = take 3 (quad a b0 b1 0) ++ cond a.padded (pads 1) []
+encode a (b0 ∷ b1 ∷ b2 ∷ rest) = quad a b0 b1 b2 ++ encode a rest
+
+-- How long the text of `n` bytes is: whole groups of four if the alphabet pads, else as many characters as the bits
+-- need.
+abbrev pub encoded_len : (padded : Bool) → ℕ → ℕ
+encoded_len padded n = cond padded ((4 * n / 3 + 3) / 4 * 4) (4 * n / 3 + cond (eqb (4 * n % 3) 0) 0 1)
+
+-- Whether `4 * n` fits in a `usize`, as the crate asks before it computes the length.
+abbrev pub countable : ℕ → Bool
+countable n = ltb (4 * n) (2 ^ 64)
+
+-- ---- Decoding
+
+-- The three bytes of four values of six bits.
+abbrev pub eights : (lsb : Bool) → (v0 v1 v2 v3 : ℕ) → List ℕ
+eights false v0 v1 v2 v3 = [ v0 * 4 + v1 / 16, (v1 % 16) * 16 + v2 / 4, (v2 % 4) * 64 + v3 ]
+eights true v0 v1 v2 v3 = [ v0 + (v1 % 4) * 64, v1 / 4 + (v2 % 16) * 16, v2 / 16 + v3 * 4 ]
+
+-- The value of a character, cut to six bits. Only an accepted text is decoded, and then every character is one of
+-- the alphabet; the cut just keeps every byte below 256.
+abbrev pub six : Alphabet → ℕ → ℕ
+six a c = a.value c % 64
+
+-- The bytes that a text without padding stands for, whether or not it is right: three for each group of four
+-- characters, and one or two for a last group of two or three. A last single character stands for nothing.
+abbrev pub raw : Alphabet → List ℕ → List ℕ
+raw a [] = []
+raw a (c0 ∷ []) = []
+raw a (c0 ∷ c1 ∷ []) = take 1 (eights a.lsb (six a c0) (six a c1) 0 0)
+raw a (c0 ∷ c1 ∷ c2 ∷ []) = take 2 (eights a.lsb (six a c0) (six a c1) (six a c2) 0)
+raw a (c0 ∷ c1 ∷ c2 ∷ c3 ∷ rest) = eights a.lsb (six a c0) (six a c1) (six a c2) (six a c3) ++ raw a rest
+
+-- 1 for `=`, else 0.
+abbrev pub is_pad : ℕ → ℕ
+is_pad c = cond (eqb c 61) 1 0
+
+-- How many of the last two characters are `=`, as the crate counts them.
+abbrev pub pad_count : List ℕ → ℕ
+pad_count text =
+    cond (ltb (length text) 2) 0
+      (is_pad (get_or text (length text - 2) 0) + is_pad (get_or text (length text - 1) 0))
+
+-- The text without its padding, if the alphabet pads.
+abbrev pub unpad : Alphabet → List ℕ → List ℕ
+unpad a text = cond a.padded (take (length text - pad_count text) text) text
+
+-- How many bytes `n` characters stand for: three for each four, and one or two for a last two or three.
+abbrev pub decoded_len : ℕ → ℕ
+decoded_len n = n / 4 * 3 + 3 * (n % 4) / 4
+
+-- Whether every character of the text is one of the alphabet.
+abbrev pub all_some : Alphabet → List ℕ → Bool
+all_some a [] = true
+all_some a (c ∷ rest) = ltb (a.value c) 64 && all_some a rest
+
+-- What the crate's `validate_last_block` finds: the last group of the text, from the last multiple of four on, is
+-- the encoding of the last bytes, from the last multiple of three on, as far as both go.
+abbrev pub last_matches : Alphabet → (encoded decoded : List ℕ) → Bool
+last_matches a encoded decoded =
+    cond (eqb (length encoded) 0 && eqb (length decoded) 0) true
+      (text_eq
+        (take (min (length (encode a (drop ((length decoded - 1) / 3 * 3) decoded)))
+                   (length (drop ((length encoded - 1) / 4 * 4) encoded)))
+          (encode a (drop ((length decoded - 1) / 3 * 3) decoded)))
+        (take (min (length (encode a (drop ((length decoded - 1) / 3 * 3) decoded)))
+                   (length (drop ((length encoded - 1) / 4 * 4) encoded)))
+          (drop ((length encoded - 1) / 4 * 4) encoded)))
+
+-- Whether the padding agrees with itself: if just one of the last two characters is `=`, then it is the last one.
+abbrev pub pad_ok : List ℕ → Bool
+pad_ok text =
+    cond (eqb (pad_count text) 1) (eqb (is_pad (get_or text (length text - 1) 0)) 1) true
+
+-- Whether the groups can be read: the padding agrees with itself, every character before it is one of the alphabet,
+-- and the last group doesn't have just one character.
+abbrev pub groups_ok : Alphabet → List ℕ → Bool
+groups_ok a text =
+    (not a.padded || pad_ok text) && all_some a (unpad a text) && not (eqb (length (unpad a text) % 4) 1)
+
+-- What decoding into a slice of `room` bytes gives, step by step as the crate decides. A padded alphabet first wants
+-- a length that four divides. Then the slice has to have room for the bytes. Then the groups have to be readable,
+-- and last, the last group of the text has to be the one that `encode` writes for the last bytes, so that the bits
+-- that no byte uses are zero and the padding is the right one. `Lemmas` proves that this accepts exactly the
+-- texts that `encode` gives, and gives back their bytes.
+abbrev pub decode : Alphabet → (room : ℕ) → List ℕ → Result (List ℕ) Error
+decode a room text =
+    cond (a.padded && not (eqb (length text % 4) 0)) (Err InvalidEncoding)
+      (cond (ltb room (decoded_len (length (unpad a text)))) (Err InvalidLength)
+        (cond (groups_ok a text && last_matches a text (raw a (unpad a text)))
+          (Ok (raw a (unpad a text))) (Err InvalidEncoding)))
+
+-- What `decode_in_place` takes: the same as `decode` without its last step, so the bits of the last character that
+-- no byte uses aren't checked. The bytes are the same as those of `decode`.
+abbrev pub decode_lax : Alphabet → List ℕ → Option (List ℕ)
+decode_lax a text =
+    cond (a.padded && not (eqb (length text % 4) 0)) None
+      (cond (groups_ok a text) (Some (raw a (unpad a text))) None)
+
+-- How many bytes of the buffer `decode_in_place` writes: none if the length of a padded text is wrong, those of the
+-- whole groups of four if the text is refused, and otherwise all.
+abbrev pub written_in_place : Alphabet → List ℕ → ℕ
+written_in_place a text =
+    cond (a.padded && not (eqb (length text % 4) 0)) 0
+      (elim (decode_lax a text) [
+        | Some bytes ↦ length bytes
+        | None ↦ length (unpad a text) / 4 * 3
+      ])
+
+-- How many bytes of the slice decoding writes, if it gets so far: none if the length of a padded text is wrong or
+-- the slice is too short, and otherwise as many as the text stands for. On an error, those bytes hold scrap.
+abbrev pub written : Alphabet → (room : ℕ) → List ℕ → ℕ
+written a room text =
+    cond (a.padded && not (eqb (length text % 4) 0)) 0
+      (cond (ltb room (decoded_len (length (unpad a text)))) 0 (decoded_len (length (unpad a text))))
+
+-- ---- What only the code needs
+
+-- What the crate's decoder of one character gives: the value, or 65535 (the 16 bits of -1) if there is none.
+abbrev pub wide : ℕ → ℕ
+wide v = cond (ltb v 64) v 65535
+
+
+
+-- ---- Line endings
+
+-- The bytes of a line ending: `\r`, `\n` or `\r\n`.
+abbrev pub ending_bytes : LineEnding → List ℕ
+ending_bytes CR = [ 13 ]
+ending_bytes LF = [ 10 ]
+ending_bytes CRLF = [ 13, 10 ]
+
+-- ---- The crate's arithmetic, which only the code needs
+
+-- `a - b` and `a + b` in 16 bits, wrapping.
+unfoldable pub sub16 : ℕ → ℕ → ℕ
+sub16 a b = (a + 65536 - b) % 65536
+
+unfoldable pub add16 : ℕ → ℕ → ℕ
+add16 a b = (a + b) % 65536
+
+-- The crate's `((threshold - x) >> 8) & offset`: the offset if `x` is above the threshold, else 0. The crate computes
+-- in `i16`, and here the same bits are computed in `u16`. Its shift is arithmetic and this one isn't, so for a
+-- negative offset the high byte differs, and the low byte, which is all that is kept, is the same.
+unfoldable pub over : (threshold x offset : ℕ) → ℕ
+over threshold x offset = bit_and (sub16 threshold x / 256) offset
+
+-- The crate's `(((start - src) & (src - end)) >> 8) & mask`: the mask if `start < src < end`, else 0.
+unfoldable pub within : (src start end mask : ℕ) → ℕ
+within src start end mask = bit_and (bit_and (sub16 start src) (sub16 src end) / 256) mask

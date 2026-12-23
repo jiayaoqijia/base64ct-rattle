@@ -1,0 +1,132 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.base64ct.crate.given as asked_for
+from Rattle.base64ct.specs use all_some, cursor, decoded_len, encode, pad_ok, put_text, raw, unpad, whole
+from RattleGenerated.Prelude use Some
+from Prim.Native.Nat use ◌<◌
+from Prim.Native.Nat use ◌/◌
+from std.Bool use Bool, not, true, ◌&&◌, ◌||◌
+from std.Logic use ◌↔◌
+from native.List use drop, length, replicate, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub encoding-put {𝓁} : asked_for.encoding-put-given {𝓁, _}
+encoding-put = record {
+  chars = λ now.
+    (now.k ≤ now.n) × (now.dst.old ≡ take now.at now.args.dst.old ++ take now.k now.group ++ drop (now.at + now.k) now.args.dst.old);
+  chars-measure = λ now. now.n - now.k;
+}
+
+abbrev pub encoding-write_text {𝓁} : (g : _) → asked_for.encoding-write_text-given {𝓁, _} g
+encoding-write_text g = record {
+  blocks = λ now.
+    (now.i ≤ now.full)
+    × (now.dst.old ≡ encode g.E-Encoding.alpha (take (3 * now.i) now.src.now) ++ drop (4 * now.i) now.args.dst.old);
+  blocks-measure = λ now. now.full - now.i;
+}
+
+abbrev pub encoding-decode_into {𝓁} : (g : _) → asked_for.encoding-decode_into-given {𝓁, _} g
+encoding-decode_into g = record {
+  blocks = λ now.
+    (now.i ≤ now.full) × (now.full ≡ now.len / 4) × (now.len ≡ length (unpad g.E-Encoding.alpha now.src.now))
+    × (now.dlen ≡ decoded_len now.len) × (now.dlen ≤ length now.args.dst.old)
+    × (length now.dst.old ≡ length now.args.dst.old)
+    × (drop (3 * now.i) now.dst.old ≡ drop (3 * now.i) now.args.dst.old)
+    × ((now.err ≡ 0) ↔ (((not g.E-Encoding.alpha.padded || pad_ok now.src.now)
+                          && all_some g.E-Encoding.alpha (take (4 * now.i) now.src.now)) ≡ true))
+    × (now.err ≡ 0 → take (3 * now.i) now.dst.old ≡ raw g.E-Encoding.alpha (take (4 * now.i) now.src.now));
+  blocks-measure = λ now. now.full - now.i;
+}
+
+abbrev pub encoding-Encoding-decode_in_place {𝓁} : (g : _) → asked_for.encoding-Encoding-decode_in_place-given {𝓁, _} g
+encoding-Encoding-decode_in_place g = record {
+  blocks = λ now.
+    (now.i ≤ now.full) × (now.full ≡ now.len / 4) × (now.len ≡ length (unpad g.Self-Encoding.alpha now.args.buf.old))
+    × (now.dlen ≡ decoded_len now.len)
+    × (length now.buf.old ≡ length now.args.buf.old)
+    × (drop (3 * now.i) now.buf.old ≡ drop (3 * now.i) now.args.buf.old)
+    × ((now.err ≡ 0) ↔ (((not g.Self-Encoding.alpha.padded || pad_ok now.args.buf.old)
+                          && all_some g.Self-Encoding.alpha (take (4 * now.i) now.args.buf.old)) ≡ true))
+    × (now.err ≡ 0 → take (3 * now.i) now.buf.old ≡ raw g.Self-Encoding.alpha (take (4 * now.i) now.args.buf.old));
+  blocks-measure = λ now. now.full - now.i;
+}
+
+abbrev pub encoding-last_block_matches {𝓁} : (g : _) → asked_for.encoding-last_block_matches-given {𝓁, _} g
+encoding-last_block_matches g = record {
+  chars = λ now.
+    (now.t ≤ now.m) × (now.m ≤ length now.buf) × (now.enc_start + now.m ≤ length now.encoded.now)
+    × ((now.acc ≡ 0) ↔ (take now.t now.buf ≡ take now.t (drop now.enc_start now.encoded.now)));
+  chars-measure = λ now. now.m - now.t;
+}
+
+abbrev pub encoder-push {𝓁} : (g : _) → asked_for.encoder-push-given {𝓁, _} g
+encoder-push g = record {
+  bytes = λ now.
+    (now.i ≤ length now.input.now) × (now.count < 3) × (length now.bytes ≡ 3)
+    × (take now.count now.bytes
+       ≡ drop (whole (take now.args.have now.args.block ++ take now.i now.input.now))
+           (take now.args.have now.args.block ++ take now.i now.input.now))
+    × (now.at ≤ length now.dst.old) × (length now.dst.old ≡ length now.args.dst.old) × (now.args.pos ≤ now.at)
+    × (take now.args.pos now.dst.old ≡ take now.args.pos now.args.dst.old)
+    × (now.args.wrapped ≡ true → now.line ≤ now.args.width)
+    × (put_text (cursor (length now.args.dst.old) (take now.args.pos now.args.dst.old) now.args.wrapped now.args.width
+                   now.args.ending now.args.left)
+         (encode g.E-Encoding.alpha
+           (take (whole (take now.args.have now.args.block ++ take now.i now.input.now))
+             (take now.args.have now.args.block ++ take now.i now.input.now)))
+       ≡ Some (cursor (length now.args.dst.old) (take now.at now.dst.old) now.args.wrapped now.args.width now.args.ending
+                 now.line));
+  bytes-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub decoder-copy_bytes {𝓁} : asked_for.decoder-copy_bytes-given {𝓁, _}
+decoder-copy_bytes = record {
+  bytes = λ now. (now.k ≤ now.args.n) × (length now.dst.old ≡ length now.args.dst.old);
+  bytes-measure = λ now. now.n - now.k;
+}
+
+abbrev pub decoder-text_len {𝓁} : (g : _) → asked_for.decoder-text_len-given {𝓁, _} g
+decoder-text_len g = record {
+  lines = λ now.
+    (now.line_at ≤ now.line_end) × (now.line_end ≤ now.at) × (now.at ≤ length now.input.now) × (length now.buffer ≡ 4);
+  lines-measure = λ now. length now.input - now.at;
+  shift = λ now.
+    (now.i ≤ now.buffered) × (now.offset + now.buffered ≡ 4) × (length now.buffer ≡ 4)
+    × (now.buffered + now.line_len ≡ now.last_len) × (now.last_len ≤ 4)
+    × (now.line_at + now.line_len ≤ length now.input.now);
+  shift-measure = λ now. now.buffered - now.i;
+}
+
+abbrev pub decoder-impl-Decoder-i-E-decode {𝓁} : (g : _) → asked_for.decoder-impl-Decoder-i-E-decode-given {𝓁, _} g
+decoder-impl-Decoder-i-E-decode g = record {
+  fill = λ now.
+    (now.out_pos ≤ length now.out.old) × (length now.out.old ≡ length now.args.out.old)
+    × (now.self.old.input ≡ now.args.self.old.input) × (now.self.old.wrapped ≡ now.args.self.old.wrapped)
+    × (now.self.old.width ≡ now.args.self.old.width) × (now.self.old.remaining_len ≡ now.args.self.old.remaining_len)
+    × (now.self.old.line_at ≤ now.self.old.line_end) × (now.self.old.line_end ≤ now.self.old.rest_at)
+    × (now.self.old.rest_at ≤ length now.self.old.input.now)
+    × (now.self.old.block_pos ≤ now.self.old.block_len) × (now.self.old.block_len ≤ 3)
+    × (now.self.new ≡ now.args.self.new) × (now.out.new ≡ now.args.out.new);
+  fill-measure = λ now.
+    4 * ((now.self.line_end - now.self.line_at) + (length now.self.input.now - now.self.rest_at))
+    + (now.self.block_len - now.self.block_pos) + (length now.out - now.out_pos);
+}
+
+abbrev pub decoder-impl-Decoder-i-E-decode_to_end {𝓁} : (g : _) → asked_for.decoder-impl-Decoder-i-E-decode_to_end-given {𝓁, _} g
+decoder-impl-Decoder-i-E-decode_to_end g = record {
+  zeros = λ now.
+    (now.k ≤ now.remaining_len) × (now.start_len ≡ length now.args.buf.old)
+    × (now.start_len + now.remaining_len ≤ 18446744073709551615)
+    × (length now.buf.old ≡ now.start_len + now.k) × (take now.start_len now.buf.old ≡ now.args.buf.old)
+    × (now.buf.new ≡ now.args.buf.new)
+    × (now.remaining_len ≡ now.self.old.remaining_len) × (now.self ≡ now.args.self);
+  zeros-measure = λ now. now.remaining_len - now.k;
+}

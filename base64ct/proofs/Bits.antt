@@ -1,0 +1,154 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bit operations on the values of one group: shifts that don't overlap add up, and the error flag of four values.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base64ct.specs use Alphabet, eights, quad, wide
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_or-lt-two-pow, bit_or_comm, le-bit_or_left, le-bit_or_right, mul-two-pow-bit_or
+from native.Bool use ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub low2 : (n : ℕ) → bit_and n 3 ≡ n % 4
+low2 n = bit_and-two-pow-sub-one 2 n
+
+pub low4 : (n : ℕ) → bit_and n 15 ≡ n % 16
+low4 n = bit_and-two-pow-sub-one 4 n
+
+pub low6 : (n : ℕ) → bit_and n 63 ≡ n % 64
+low6 n = bit_and-two-pow-sub-one 6 n
+
+pub low8 : (n : ℕ) → bit_and n 255 ≡ n % 256
+low8 n = bit_and-two-pow-sub-one 8 n
+
+-- A shifted value in 16 bits and one below it.
+pub join : (k a b : ℕ) → b < 2 ^ k → a * 2 ^ k < 2 ^ 16 → bit_or ((a * 2 ^ k) % 2 ^ 16) b ≡ a * 2 ^ k + b
+join k a b h s = rw (mod-eq_of_lt s) (mul-two-pow-bit_or k a b h)
+
+pub join-swap : (k a b : ℕ) → b < 2 ^ k → a * 2 ^ k < 2 ^ 16 → bit_or b ((a * 2 ^ k) % 2 ^ 16) ≡ a * 2 ^ k + b
+join-swap k a b h s = bit_or_comm b ((a * 2 ^ k) % 2 ^ 16) ∙ join k a b h s
+
+-- ---- Three bytes to four values
+
+pub enc-lsb-1 : (b0 b1 : ℕ) → b0 < 2 ^ 8 → b1 < 2 ^ 8 →
+    bit_and (bit_or ((b1 * 2 ^ 2) % 2 ^ 16) (b0 / 2 ^ 6)) 63 ≡ (b1 % 16) * 4 + b0 / 64
+enc-lsb-1 b0 b1 h0 h1 = rw (join 2 b1 (b0 / 2 ^ 6) omega omega, low6 (b1 * 2 ^ 2 + b0 / 2 ^ 6)) omega
+
+pub enc-lsb-2 : (b1 b2 : ℕ) → b1 < 2 ^ 8 → b2 < 2 ^ 8 →
+    bit_and (bit_or ((b2 * 2 ^ 4) % 2 ^ 16) (b1 / 2 ^ 4)) 63 ≡ (b2 % 4) * 16 + b1 / 16
+enc-lsb-2 b1 b2 h1 h2 = rw (join 4 b2 (b1 / 2 ^ 4) omega omega, low6 (b2 * 2 ^ 4 + b1 / 2 ^ 4)) omega
+
+pub quad-lsb : (a : Alphabet) (b0 b1 b2 : ℕ) → a.lsb ≡ true →
+    quad a b0 b1 b2 ≡ [ a.sym (b0 % 64), a.sym ((b1 % 16) * 4 + b0 / 64), a.sym ((b2 % 4) * 16 + b1 / 16), a.sym (b2 / 4) ]
+unfolding map
+quad-lsb a b0 b1 b2 e = rw e refl
+
+pub quad-msb : (a : Alphabet) (b0 b1 b2 : ℕ) → a.lsb ≡ false →
+    quad a b0 b1 b2 ≡ [ a.sym (b0 / 4), a.sym ((b0 % 4) * 16 + b1 / 16), a.sym ((b1 % 16) * 4 + b2 / 64), a.sym (b2 % 64) ]
+unfolding map
+quad-msb a b0 b1 b2 e = rw e refl
+
+-- ---- Four values to three bytes
+
+pub dec-lsb : (w0 w1 w2 w3 : ℕ) → w0 < 64 → w1 < 64 → w2 < 64 → w3 < 64 →
+    [ bit_and (bit_or w0 (((bit_and w1 3) * 2 ^ 6) % 2 ^ 16)) 255,
+      bit_and (bit_or (w1 / 2 ^ 2) (((bit_and w2 15) * 2 ^ 4) % 2 ^ 16)) 255,
+      bit_and (bit_or (w2 / 2 ^ 4) ((w3 * 2 ^ 2) % 2 ^ 16)) 255 ]
+    ≡ eights true (w0 % 64) (w1 % 64) (w2 % 64) (w3 % 64)
+dec-lsb w0 w1 w2 w3 h0 h1 h2 h3 =
+    rw (low2 w1, low4 w2,
+        join-swap 6 (w1 % 4) w0 omega omega, join-swap 4 (w2 % 16) (w1 / 2 ^ 2) omega omega,
+        join-swap 2 w3 (w2 / 2 ^ 4) omega omega,
+        low8 ((w1 % 4) * 2 ^ 6 + w0), low8 ((w2 % 16) * 2 ^ 4 + w1 / 2 ^ 2), low8 (w3 * 2 ^ 2 + w2 / 2 ^ 4),
+        mod-eq_of_lt h0, mod-eq_of_lt h1, mod-eq_of_lt h2, mod-eq_of_lt h3)
+      (let e0 : ((w1 % 4) * 2 ^ 6 + w0) % 256 ≡ w0 + (w1 % 4) * 64 = omega in
+       let e1 : ((w2 % 16) * 2 ^ 4 + w1 / 2 ^ 2) % 256 ≡ w1 / 4 + (w2 % 16) * 16 = omega in
+       let e2 : (w3 * 2 ^ 2 + w2 / 2 ^ 4) % 256 ≡ w2 / 16 + w3 * 4 = omega in
+       rw (e0, e1, e2) refl)
+
+pub dec-msb : (w0 w1 w2 w3 : ℕ) → w0 < 64 → w1 < 64 → w2 < 64 → w3 < 64 →
+    [ bit_and (bit_or ((w0 * 2 ^ 2) % 2 ^ 16) (w1 / 2 ^ 4)) 255,
+      bit_and (bit_or ((w1 * 2 ^ 4) % 2 ^ 16) (w2 / 2 ^ 2)) 255,
+      bit_and (bit_or ((w2 * 2 ^ 6) % 2 ^ 16) w3) 255 ]
+    ≡ eights false (w0 % 64) (w1 % 64) (w2 % 64) (w3 % 64)
+dec-msb w0 w1 w2 w3 h0 h1 h2 h3 =
+    rw (join 2 w0 (w1 / 2 ^ 4) omega omega, join 4 w1 (w2 / 2 ^ 2) omega omega, join 6 w2 w3 h3 omega,
+        low8 (w0 * 2 ^ 2 + w1 / 2 ^ 4), low8 (w1 * 2 ^ 4 + w2 / 2 ^ 2), low8 (w2 * 2 ^ 6 + w3),
+        mod-eq_of_lt h0, mod-eq_of_lt h1, mod-eq_of_lt h2, mod-eq_of_lt h3)
+      (let e0 : (w0 * 2 ^ 2 + w1 / 2 ^ 4) % 256 ≡ w0 * 4 + w1 / 16 = omega in
+       let e1 : (w1 * 2 ^ 4 + w2 / 2 ^ 2) % 256 ≡ (w1 % 16) * 16 + w2 / 4 = omega in
+       let e2 : (w2 * 2 ^ 6 + w3) % 256 ≡ (w2 % 4) * 64 + w3 = omega in
+       rw (e0, e1, e2) refl)
+
+-- ---- The error flag
+
+pub wide-small : (u : ℕ) → wide u < 2 ^ 16
+wide-small u = grind
+
+pub wide-some : (u : ℕ) → ltb u 64 ≡ true → (wide u ≡ u) × (u < 64)
+wide-some u e = (rw e refl, grind)
+
+pub wide-lt : (u : ℕ) → ltb u 64 ≡ true → wide u < 64
+wide-lt u e = rw (wide-some u e).0 (wide-some u e).1
+
+pub wide-none : (u : ℕ) → ltb u 64 ≡ false → wide u ≡ 65535
+wide-none u e = rw e refl
+
+-- The flag of a 16-bit value: 0 below 256, and 1 at 0xFFFF.
+pub flag-low : (n : ℕ) → n < 64 → bit_and (n / 2 ^ 8) 1 ≡ 0
+flag-low n h = let z : n / 2 ^ 8 ≡ 0 = omega in rw z refl
+
+pub flag-high : (n : ℕ) → n < 2 ^ 16 → 65535 ≤ n → bit_and (n / 2 ^ 8) 1 ≡ 1
+flag-high n h k = let z : n ≡ 65535 = omega in rw z refl
+
+pub flag : (u0 u1 u2 u3 : ℕ) →
+    bit_and (bit_or (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3) / 2 ^ 8) 1
+    ≡ cond (ltb u0 64 && (ltb u1 64 && (ltb u2 64 && (ltb u3 64 && true)))) 0 1
+flag u0 u1 u2 u3 = go (ltb u0 64) (ltb u1 64) (ltb u2 64) (ltb u3 64) refl refl refl refl
+  where
+    top : bit_or (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3) < 2 ^ 16
+    top =
+        bit_or-lt-two-pow 16 _ _
+          (bit_or-lt-two-pow 16 _ _ (bit_or-lt-two-pow 16 _ _ (wide-small u0) (wide-small u1)) (wide-small u2))
+          (wide-small u3)
+    below0 : wide u0 ≤ bit_or (wide u0) (wide u1)
+    below0 = le-bit_or_left (wide u0) (wide u1)
+    below0b : wide u1 ≤ bit_or (wide u0) (wide u1)
+    below0b = le-bit_or_right (wide u0) (wide u1)
+    below1 : bit_or (wide u0) (wide u1) ≤ bit_or (bit_or (wide u0) (wide u1)) (wide u2)
+    below1 = le-bit_or_left (bit_or (wide u0) (wide u1)) (wide u2)
+    below1b : wide u2 ≤ bit_or (bit_or (wide u0) (wide u1)) (wide u2)
+    below1b = le-bit_or_right (bit_or (wide u0) (wide u1)) (wide u2)
+    below2 : bit_or (bit_or (wide u0) (wide u1)) (wide u2) ≤ bit_or (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3)
+    below2 = le-bit_or_left (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3)
+    below2b : wide u3 ≤ bit_or (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3)
+    below2b = le-bit_or_right (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3)
+    go : (p0 p1 p2 p3 : Bool) → ltb u0 64 ≡ p0 → ltb u1 64 ≡ p1 → ltb u2 64 ≡ p2 → ltb u3 64 ≡ p3 →
+        bit_and (bit_or (bit_or (bit_or (wide u0) (wide u1)) (wide u2)) (wide u3) / 2 ^ 8) 1
+        ≡ cond (p0 && (p1 && (p2 && (p3 && true)))) 0 1
+    go true true true true e0 e1 e2 e3 =
+        (flag-low _
+            (bit_or-lt-two-pow 6 _ _
+              (bit_or-lt-two-pow 6 _ _ (bit_or-lt-two-pow 6 _ _ (wide-lt u0 e0) (wide-lt u1 e1))
+                (wide-lt u2 e2))
+              (wide-lt u3 e3)))
+    go false p1 p2 p3 e0 e1 e2 e3 =
+        (flag-high _ (top) (omega (wide-none u0 e0, below0, below1, below2)))
+    go true false p2 p3 e0 e1 e2 e3 =
+        (flag-high _ (top) (omega (wide-none u1 e1, below0b, below1, below2)))
+    go true true false p3 e0 e1 e2 e3 =
+        (flag-high _ (top) (omega (wide-none u2 e2, below1b, below2)))
+    go true true true false e0 e1 e2 e3 =
+        (flag-high _ (top) (omega (wide-none u3 e3, below2b)))
+
+pub flag-zero : (p0 p1 p2 p3 : Bool) → ◌≡◌ {A = ℕ} (cond (p0 && (p1 && (p2 && (p3 && true)))) 0 1) 0 →
+    (p0 ≡ true) × (p1 ≡ true) × (p2 ≡ true) × (p3 ≡ true)
+flag-zero true true true true _ = (refl, refl, refl, refl)
+flag-zero false _ _ _ h = let one : 1 ≡ 0 = h in absurd omega
+flag-zero true false _ _ h = let one : 1 ≡ 0 = h in absurd omega
+flag-zero true true false _ h = let one : 1 ≡ 0 = h in absurd omega
+flag-zero true true true false h = let one : 1 ≡ 0 = h in absurd omega

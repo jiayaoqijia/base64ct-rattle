@@ -1,0 +1,315 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `Encoder` needs: the cases of `group_out`, and slices written piece by piece.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base64ct.specs use Alphabet, Cursor, after_group, cursor, encode, group_out, put_group, put_text, quad, whole
+from Rattle.base64ct.crate.proofs.Text use as-four, encode-ascii, ascii-append, ascii-cons, ascii-nil, ascii-take, encode-append, length-encode-groups
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.base64ct.specs use AreBytes, ending_bytes
+from Rattle.base64ct.types use CR, CRLF, LF
+from Rattle.base64ct.types use line_ending-LineEnding as LineEnding
+from RattleGenerated.Prelude use None, Option, Some, min
+from native.Bool use leb, ltb
+from native.List use
+    set, take-set, drop, drop-append_of_le, drop-drop, drop_left, drop_of_length-le, get_or, length, length-append, length-drop,
+    length-take_of_le, take, take-add, take-append_of_le, take-append-drop, take-take, take_left, take_of_length-le
+from native.Nat use min-eq_left
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+
+-- ---- The cases of a group
+
+pub out-plain : (c : Cursor) (g : List ℕ) → c.wrapped ≡ false → length c.text + length g ≤ c.room
+    → group_out c g ≡ Some (g, c.left)
+out-plain c g w h = let t : leb (length c.text + length g) c.room ≡ true = grind h in rw (w, t) refl
+
+pub out-fits : (c : Cursor) (g : List ℕ) → c.wrapped ≡ true → length g ≤ c.left
+    → length c.text + length g ≤ c.room → group_out c g ≡ Some (g, c.left - length g)
+out-fits c g w l h =
+    let t : leb (length c.text + length g) c.room ≡ true = grind h in
+    let u : leb (length g) c.left ≡ true = grind l in
+    rw (w, u, t) refl
+
+pub out-cross : (c : Cursor) (g : List ℕ) → c.wrapped ≡ true → c.left < length g
+    → length c.text + length g + length c.ending < c.room
+    → group_out c g ≡ Some (take c.left g ++ c.ending ++ drop c.left g, c.width - (length g - c.left))
+out-cross c g w l h =
+    let t : ltb (length c.text + length g + length c.ending) c.room ≡ true = grind h in
+    let u : leb (length g) c.left ≡ false = grind l in
+    rw (w, u, t) refl
+
+-- ---- Slices written piece by piece
+
+-- Two pieces written one after the other are one piece.
+pub paste-join : (o X Y : List ℕ) (at m k : ℕ) → m ≡ at + length X → k ≡ m + length Y → k ≤ length o
+    → (take m ((take at o ++ X) ++ drop m o) ++ Y) ++ drop k ((take at o ++ X) ++ drop m o)
+      ≡ (take at o ++ (X ++ Y)) ++ drop k o
+paste-join o X Y at m k em ek fits =
+    let P = take at o ++ X in
+    let D = drop m o in
+    let lp : length P ≡ m = length-append (take at o) X ∙ ap (λ n. n + length X) (length-take_of_le at o (omega (em, ek, fits))) ∙ sym em in
+    let t : take m (P ++ D) ≡ P = ap (λ n. take n (P ++ D)) (sym lp) ∙ take_left P D in
+    let d : drop k (P ++ D) ≡ drop k o =
+      ap (λ n. drop n (P ++ D)) (let e : k ≡ length P + length Y = omega (lp, ek) in e)
+      ∙ sym (drop-drop (length Y) (length P) (P ++ D))
+      ∙ ap (drop (length Y)) (drop_left P D)
+      ∙ drop-drop (length Y) m o
+      ∙ ap (λ n. drop n o) (sym ek) in
+    rw (t, d) (ap (λ z. z ++ drop k o) (append_assoc (take at o) X Y))
+
+-- ---- Groups of characters one after another
+
+-- What follows the text, if it fitted.
+abbrev pub then_put : Option Cursor → List ℕ → Option Cursor
+then_put None rest = None
+then_put (Some c) rest = put_text c rest
+
+pub put_text-append : (c : Cursor) (T Q : List ℕ) → length T % 4 ≡ 0 → put_text c (T ++ Q) ≡ then_put (put_text c T) Q
+put_text-append c [] Q h = refl
+put_text-append c (t0 ∷ []) Q h = absurd (omega h)
+put_text-append c (t0 ∷ t1 ∷ []) Q h = absurd (omega h)
+put_text-append c (t0 ∷ t1 ∷ t2 ∷ []) Q h = absurd (omega h)
+put_text-append c (t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest) Q h =
+    go (put_group c [ t0, t1, t2, t3 ]) refl (λ d. put_text-append d rest Q (omega h))
+  where
+    go : (o : Option Cursor) → put_group c [ t0, t1, t2, t3 ] ≡ o
+        → ((d : Cursor) → put_text d (rest ++ Q) ≡ then_put (put_text d rest) Q)
+        → put_text c ((t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest) ++ Q) ≡ then_put (put_text c (t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest)) Q
+    go None e more = rw e refl
+    go (Some d) e more = rw e (more d)
+
+pub put_text-group : (c : Cursor) (g : List ℕ) → length g ≡ 4 → put_text c g ≡ put_group c g
+put_text-group c g h = rw (as-four g h) (go (put_group c [ get_or g 0 0, get_or g 1 0, get_or g 2 0, get_or g 3 0 ]) refl)
+  where
+    go : (o : Option Cursor) → put_group c [ get_or g 0 0, get_or g 1 0, get_or g 2 0, get_or g 3 0 ] ≡ o
+        → put_text c [ get_or g 0 0, get_or g 1 0, get_or g 2 0, get_or g 3 0 ]
+          ≡ put_group c [ get_or g 0 0, get_or g 1 0, get_or g 2 0, get_or g 3 0 ]
+    go None e = rw e refl
+    go (Some d) e = rw e refl
+
+-- What `put_group` in the code gives, as the spec of one group.
+pub group-some : (c : Cursor) (g : List ℕ) (pos : ℕ) (old new : List ℕ) (r : Option (ℕ × ℕ)) (f : ℕ × ℕ)
+    → elim (group_out c g) [
+        | None ↦ (r ≡ None) × (new ≡ old)
+        | Some p ↦ (r ≡ Some (pos + length p.0, p.1)) × (new ≡ take pos old ++ p.0 ++ drop (pos + length p.0) old)
+      ]
+    → r ≡ Some f
+    → (p0 : List ℕ) × (group_out c g ≡ Some (p0, f.1)) × (f.0 ≡ pos + length p0)
+      × (new ≡ take pos old ++ p0 ++ drop (pos + length p0) old)
+group-some c g pos old new r f e s = go (group_out c g) refl e
+  where
+    go : (o : Option (List ℕ × ℕ)) → group_out c g ≡ o
+        → elim o [
+            | None ↦ (r ≡ None) × (new ≡ old)
+            | Some p ↦ (r ≡ Some (pos + length p.0, p.1)) × (new ≡ take pos old ++ p.0 ++ drop (pos + length p.0) old)
+          ]
+        → (p0 : List ℕ) × (group_out c g ≡ Some (p0, f.1)) × (f.0 ≡ pos + length p0)
+          × (new ≡ take pos old ++ p0 ++ drop (pos + length p0) old)
+    go None eq w = absurd (cc only (w.0, s))
+    go (Some p) eq w =
+        let same : Some f ≡ Some (pos + length p.0, p.1) = sym s ∙ w.0 in
+        let f1 : f.1 ≡ p.1 = cc only (same) in
+        let f0 : f.0 ≡ pos + length p.0 = cc only (same) in
+        (p.0, eq ∙ ap (λ l. Some (p.0, l)) (sym f1), f0, w.1)
+
+pub group-none : (c : Cursor) (g : List ℕ) (pos : ℕ) (old new : List ℕ) (r : Option (ℕ × ℕ))
+    → elim (group_out c g) [
+        | None ↦ (r ≡ None) × (new ≡ old)
+        | Some p ↦ (r ≡ Some (pos + length p.0, p.1)) × (new ≡ take pos old ++ p.0 ++ drop (pos + length p.0) old)
+      ]
+    → r ≡ None
+    → (group_out c g ≡ None) × (new ≡ old)
+group-none c g pos old new r e s = go (group_out c g) refl e
+  where
+    go : (o : Option (List ℕ × ℕ)) → group_out c g ≡ o
+        → elim o [
+            | None ↦ (r ≡ None) × (new ≡ old)
+            | Some p ↦ (r ≡ Some (pos + length p.0, p.1)) × (new ≡ take pos old ++ p.0 ++ drop (pos + length p.0) old)
+          ]
+        → (group_out c g ≡ None) × (new ≡ old)
+    go None eq w = (eq, w.1)
+    go (Some p) eq w = absurd (cc only (w.0, s))
+
+pub cursor-update : (R : ℕ) (t0 : List ℕ) (w : Bool) (wd : ℕ) (e : LineEnding) (l0 : ℕ) (t : List ℕ) (l : ℕ)
+    → after_group (cursor R t0 w wd e l0) (Some (t, l)) ≡ Some (cursor R (t0 ++ t) w wd e l)
+cursor-update R t0 w wd e l0 t l = refl
+
+-- ---- Bytes that wait for a whole group
+
+pub step-short : (B : List ℕ) (x : ℕ) → length B - whole B + 1 < 3
+    → (whole (B ++ [ x ]) ≡ whole B) × (take (whole (B ++ [ x ])) (B ++ [ x ]) ≡ take (whole B) B)
+      × (drop (whole (B ++ [ x ])) (B ++ [ x ]) ≡ drop (whole B) B ++ [ x ])
+step-short B x h =
+    let l : length (B ++ [ x ]) ≡ length B + 1 = length-append B [ x ] in
+    let w : whole (B ++ [ x ]) ≡ whole B = rw l (omega h) in
+    let le : whole B ≤ length B = omega in
+    (w, rw w (take-append_of_le (whole B) B [ x ] le), rw w (drop-append_of_le (whole B) B [ x ] le))
+
+pub step-full : (B : List ℕ) (x : ℕ) → length B - whole B + 1 ≡ 3
+    → (whole (B ++ [ x ]) ≡ whole B + 3)
+      × (take (whole (B ++ [ x ])) (B ++ [ x ]) ≡ take (whole B) B ++ (drop (whole B) B ++ [ x ]))
+      × (drop (whole (B ++ [ x ])) (B ++ [ x ]) ≡ [])
+step-full B x h =
+    let l : length (B ++ [ x ]) ≡ length B + 1 = length-append B [ x ] in
+    let w : whole (B ++ [ x ]) ≡ whole B + 3 = rw l (omega h) in
+    let all : whole (B ++ [ x ]) ≡ length (B ++ [ x ]) = omega (w, l, h) in
+    let whole-list : take (whole B) B ++ (drop (whole B) B ++ [ x ]) ≡ B ++ [ x ] =
+      sym (append_assoc (take (whole B) B) (drop (whole B) B) [ x ]) ∙ ap (λ z. z ++ [ x ]) (take-append-drop (whole B) B) in
+    (w,
+     ap (λ k. take k (B ++ [ x ])) all ∙ take_of_length-le (B ++ [ x ]) (omega) ∙ sym whole-list,
+     ap (λ k. drop k (B ++ [ x ])) all ∙ drop_of_length-le (B ++ [ x ]) (omega))
+
+-- The text of more bytes starts with that of fewer.
+pub grow : (a : Alphabet) (B R : List ℕ)
+    → (Y : List ℕ) × (encode a (take (whole (B ++ R)) (B ++ R)) ≡ encode a (take (whole B) B) ++ encode a Y)
+grow a B R =
+    let wB = whole B in
+    let wF = whole (B ++ R) in
+    let lF : length (B ++ R) ≡ length B + length R = length-append B R in
+    let le : wB ≤ wF = rw lF omega in
+    let lb : wB ≤ length B = omega in
+    let k = wF - wB in
+    let split : take wF (B ++ R) ≡ take wB B ++ take k (drop wB (B ++ R)) =
+      ap (λ n. take n (B ++ R)) (let e : wF ≡ wB + k = omega le in e)
+      ∙ take-add wB k (B ++ R)
+      ∙ ap (λ z. z ++ take k (drop wB (B ++ R))) (take-append_of_le wB B R lb) in
+    let lt : length (take wB B) % 3 ≡ 0 = rw (length-take_of_le wB B lb) omega in
+    (take k (drop wB (B ++ R)), ap (encode a) split ∙ encode-append a (take wB B) (take k (drop wB (B ++ R))) lt)
+
+-- The text of whole groups is whole groups of characters.
+pub groups-length : (a : Alphabet) (B : List ℕ) → length (encode a (take (whole B) B)) % 4 ≡ 0
+groups-length a B =
+    let lb : whole B ≤ length B = omega in
+    let l : length (take (whole B) B) ≡ whole B = length-take_of_le (whole B) B lb in
+    rw (length-encode-groups a (take (whole B) B) (rw l omega), l) omega
+
+-- The text of three more bytes.
+pub encode-three : (a : Alphabet) (P : List ℕ) (b0 b1 b2 : ℕ) → length P % 3 ≡ 0
+    → encode a (P ++ [ b0, b1, b2 ]) ≡ encode a P ++ quad a b0 b1 b2
+encode-three a P b0 b1 b2 h = encode-append a P [ b0, b1, b2 ] h ∙ ap (λ z. encode a P ++ z) (append-nil (quad a b0 b1 b2))
+
+-- ---- Slices
+
+pub take-set-before : (n i : ℕ) (l : List ℕ) (v : ℕ) → n ≤ i → take n (set l i v) ≡ take n l
+unfolding take set
+take-set-before zero i l v h = refl
+take-set-before (suc n) zero l v h = absurd (omega h)
+take-set-before (suc n) (suc i) [] v h = refl
+take-set-before (suc n) (suc i) (y ∷ ys) v h = ap (λ r. y ∷ r) (take-set-before n i ys v (omega h))
+
+pub take-front-kept : (d X Y : List ℕ) (pos at : ℕ) → pos ≤ at → at ≤ length d
+    → take pos ((take at d ++ X) ++ Y) ≡ take pos d
+take-front-kept d X Y pos at h l =
+    let lt : length (take at d) ≡ at = length-take_of_le at d l in
+    take-append_of_le pos (take at d ++ X) Y (rw (length-append (take at d) X, lt) omega)
+    ∙ take-append_of_le pos (take at d) X (rw lt h)
+    ∙ take-take pos at d
+    ∙ ap (λ k. take k d) (min-eq_left h)
+
+pub take-new-text : (d X Y : List ℕ) (at : ℕ) → at ≤ length d
+    → take (at + length X) ((take at d ++ X) ++ Y) ≡ take at d ++ X
+take-new-text d X Y at l =
+    let lt : length (take at d ++ X) ≡ at + length X = length-append (take at d) X ∙ ap (λ k. k + length X) (length-take_of_le at d l) in
+    ap (λ k. take k ((take at d ++ X) ++ Y)) (sym lt) ∙ take_left (take at d ++ X) Y
+
+-- ---- The text is ASCII
+
+pub ascii-drop : (n : ℕ) (xs : List ℕ) → IsAscii xs → IsAscii (drop n xs)
+unfolding drop
+ascii-drop zero xs h = h
+ascii-drop (suc n) [] h = h
+ascii-drop (suc n) (x ∷ xs) h = ascii-drop n xs (λ i b below at. h (suc i) b (omega below) at)
+
+pub ending-ascii : (e : LineEnding) → IsAscii (ending_bytes e)
+ending-ascii CR = ascii-cons 13 [] omega ascii-nil
+ending-ascii LF = ascii-cons 10 [] omega ascii-nil
+ending-ascii CRLF = ascii-cons 13 [ 10 ] omega (ascii-cons 10 [] omega ascii-nil)
+
+group-shape : (c : Cursor) (g : List ℕ) (p : List ℕ × ℕ) → group_out c g ≡ some p
+    → (p.0 ≡ g) ⊎ (p.0 ≡ take c.left g ++ c.ending ++ drop c.left g)
+group-shape c g p e = grind_qf
+
+pub group-ascii : (c : Cursor) (g : List ℕ) (p : List ℕ × ℕ) → group_out c g ≡ some p → IsAscii g → IsAscii c.ending
+    → IsAscii p.0
+group-ascii c g p e hg he = elim (group-shape c g p e) [
+  | inl s ↦ rw s hg
+  | inr s ↦ rw s (ascii-append _ _ (ascii-append _ _ (ascii-take c.left g hg) he) (ascii-drop c.left g hg))
+]
+
+put_group-of : (c : Cursor) (g : List ℕ) (o : Option (List ℕ × ℕ)) → group_out c g ≡ o → put_group c g ≡ after_group c o
+put_group-of c g o eq = rw eq refl
+
+put_text-of : (c : Cursor) (t0 t1 t2 t3 : ℕ) (rest : List ℕ) (o : Option Cursor) → put_group c [ t0, t1, t2, t3 ] ≡ o
+    → put_text c (t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest) ≡ then_put o rest
+put_text-of c t0 t1 t2 t3 rest none eq = rw eq refl
+put_text-of c t0 t1 t2 t3 rest (some d) eq = rw eq refl
+
+group-step-ascii : (c : Cursor) (g : List ℕ) (d : Cursor) → put_group c g ≡ some d → IsAscii c.text → IsAscii g
+    → IsAscii c.ending → IsAscii d.text × (d.ending ≡ c.ending)
+group-step-ascii c g d e ht hg he = go (group_out c g) refl
+  where
+    go : (o : Option (List ℕ × ℕ)) → group_out c g ≡ o → IsAscii d.text × (d.ending ≡ c.ending)
+    go none eq = absurd (cc only (sym (put_group-of c g none eq) ∙ e))
+    go (some p) eq =
+        let same : some (record c { text = c.text ++ p.0; left = p.1 }) ≡ some d = sym (put_group-of c g (some p) eq) ∙ e in
+        let dt : d.text ≡ c.text ++ p.0 = cc only (same) in
+        let de : d.ending ≡ c.ending = cc only (same) in
+        (rw dt (ascii-append c.text p.0 ht (group-ascii c g p eq hg he)), de)
+
+pub put_text-ascii : (c : Cursor) (T : List ℕ) (d : Cursor) → put_text c T ≡ some d → IsAscii c.text → IsAscii T
+    → IsAscii c.ending → IsAscii d.text
+put_text-ascii c [] d e ht hT he = let s : c ≡ d = cc only (e) in rw (← s) ht
+put_text-ascii c (t0 ∷ []) d e ht hT he = (group-step-ascii c [ t0 ] d e ht hT he).0
+put_text-ascii c (t0 ∷ t1 ∷ []) d e ht hT he = (group-step-ascii c [ t0, t1 ] d e ht hT he).0
+put_text-ascii c (t0 ∷ t1 ∷ t2 ∷ []) d e ht hT he = (group-step-ascii c [ t0, t1, t2 ] d e ht hT he).0
+put_text-ascii c (t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest) d e ht hT he =
+    go (put_group c [ t0, t1, t2, t3 ]) refl (λ d' h1 h2 h3 h4. put_text-ascii d' rest d h1 h2 h3 h4)
+  where
+    go : (o : Option Cursor) → put_group c [ t0, t1, t2, t3 ] ≡ o
+        → ((d' : Cursor) → put_text d' rest ≡ some d → IsAscii d'.text → IsAscii rest → IsAscii d'.ending → IsAscii d.text)
+        → IsAscii d.text
+    go none eq more = absurd (cc only (sym (put_text-of c t0 t1 t2 t3 rest none eq) ∙ e))
+    go (some d') eq more =
+        let g = [ t0, t1, t2, t3 ] in
+        let hg : IsAscii g = ascii-take 4 (t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest) hT in
+        let step = group-step-ascii c g d' eq ht hg he in
+        more d' (sym (put_text-of c t0 t1 t2 t3 rest (some d') eq) ∙ e) step.0 (ascii-drop 4 (t0 ∷ t1 ∷ t2 ∷ t3 ∷ rest) hT) (rw step.1 he)
+
+-- ---- The last group
+
+pub put_text-short : (c : Cursor) (T : List ℕ) → 0 < length T → length T ≤ 4 → put_text c T ≡ put_group c T
+put_text-short c [] h _ = absurd (omega h)
+put_text-short c (t0 ∷ []) _ _ = refl
+put_text-short c (t0 ∷ t1 ∷ []) _ _ = refl
+put_text-short c (t0 ∷ t1 ∷ t2 ∷ []) _ _ = refl
+put_text-short c (t0 ∷ t1 ∷ t2 ∷ t3 ∷ []) _ _ = put_text-group c [ t0, t1, t2, t3 ] refl
+put_text-short c (t0 ∷ t1 ∷ t2 ∷ t3 ∷ t4 ∷ rest) _ h = absurd (omega h)
+
+-- What `finish` writes when bytes are waiting and the last group fits.
+pub last-put : (a : Alphabet) (old new : List ℕ) (pos : ℕ) (w : Bool) (wd : ℕ) (e : LineEnding) (l : ℕ) (T P : List ℕ)
+    (r : Option (ℕ × ℕ)) (f : ℕ × ℕ)
+    → T ≡ encode a P → AreBytes P → 0 < length T → length T ≤ 4 → pos ≤ length old → IsAscii (take pos old)
+    → elim (group_out (cursor (length old) (take pos old) w wd e l) T) [
+        | None ↦ (r ≡ None) × (new ≡ old)
+        | Some p ↦ (r ≡ Some (pos + length p.0, p.1)) × (new ≡ take pos old ++ p.0 ++ drop (pos + length p.0) old)
+      ]
+    → r ≡ Some f
+    → (put_text (cursor (length old) (take pos old) w wd e l) (encode a P)
+         ≡ Some (cursor (length old) (take f.0 new) w wd e f.1))
+      × IsAscii (take f.0 new)
+last-put a old new pos w wd e l T P r f t fine pos0 le4 inside asc ens s =
+    let C0 = cursor (length old) (take pos old) w wd e l in
+    let gs = group-some C0 T pos old new r f ens s in
+    let p0 = gs.0 in
+    let nt : take f.0 new ≡ take pos old ++ p0 =
+      rw (gs.2, gs.3) (take-new-text old p0 (drop (pos + length p0) old) pos inside) in
+    let hT : IsAscii T = rw t (encode-ascii a P fine) in
+    ( ap (put_text C0) (sym t) ∙ put_text-short C0 T pos0 le4 ∙ put_group-of C0 T (Some (p0, f.1)) gs.1
+        ∙ cursor-update (length old) (take pos old) w wd e l p0 f.1
+        ∙ ap (λ x. Some (cursor (length old) x w wd e f.1)) (sym nt),
+      rw nt (ascii-append (take pos old) p0 asc (group-ascii C0 T (p0, f.1) gs.1 hT (ending-ascii e))) )

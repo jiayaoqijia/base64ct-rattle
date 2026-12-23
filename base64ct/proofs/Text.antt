@@ -1,0 +1,263 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `encode` gives for whole groups and for the last one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.base64ct.specs use AreBytes, Alphabet, countable, encode, encoded_len, pads, quad, sixes
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
+from native.Bool use eqb
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, get_or-eq_default, length, length-append, length-drop, length-map, length-take_of_le, take, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, append-nil, append_assoc, [], map, ◌++◌, ◌∷◌
+from std.Option use some
+from RattleGenerated.Prelude use None, Option, Some
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.base64ct.crate.proofs.Bits use quad-lsb, quad-msb
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whole groups
+
+pub encode-append : (a : Alphabet) (xs ys : List ℕ) → length xs % 3 ≡ 0 → encode a (xs ++ ys) ≡ encode a xs ++ encode a ys
+encode-append a [] ys h = refl
+encode-append a (x0 ∷ []) ys h = absurd (omega h)
+encode-append a (x0 ∷ x1 ∷ []) ys h = absurd (omega h)
+encode-append a (x0 ∷ x1 ∷ x2 ∷ xs) ys h =
+    let rest : length xs % 3 ≡ 0 = omega h in
+    ap (λ it. quad a x0 x1 x2 ++ it) (encode-append a xs ys rest)
+    ∙ sym (append_assoc (quad a x0 x1 x2) (encode a xs) (encode a ys))
+
+pub length-quad : (a : Alphabet) (b0 b1 b2 : ℕ) → length (quad a b0 b1 b2) ≡ 4
+length-quad a b0 b1 b2 = length-map (sixes a.lsb b0 b1 b2) a.sym ∙ four a.lsb
+  where
+    four : (l : Bool) → length (sixes l b0 b1 b2) ≡ 4
+    four false = refl
+    four true = refl
+
+pub length-encode-groups : (a : Alphabet) (xs : List ℕ) → length xs % 3 ≡ 0 → length (encode a xs) ≡ 4 * (length xs / 3)
+length-encode-groups a [] h = refl
+length-encode-groups a (x0 ∷ []) h = absurd (omega h)
+length-encode-groups a (x0 ∷ x1 ∷ []) h = absurd (omega h)
+length-encode-groups a (x0 ∷ x1 ∷ x2 ∷ xs) h =
+    let rest : length xs % 3 ≡ 0 = omega h in
+    rw (length-append (quad a x0 x1 x2) (encode a xs), length-quad a x0 x1 x2,
+        length-encode-groups a xs rest)
+      omega
+
+-- The text of the first `3 * i` bytes.
+pub encode-take-groups : (a : Alphabet) (l : List ℕ) (i : ℕ) → 3 * i ≤ length l → length (encode a (take (3 * i) l)) ≡ 4 * i
+encode-take-groups a l i fits =
+    let size : length (take (3 * i) l) ≡ 3 * i = length-take_of_le (3 * i) l fits in
+    rw (length-encode-groups a (take (3 * i) l) (omega size), size) omega
+
+-- One more group.
+pub encode-next-group : (a : Alphabet) (l : List ℕ) (i x0 x1 x2 : ℕ)
+    → get_elem? l (3 * i) ≡ some x0
+    → get_elem? l (3 * i + 1) ≡ some x1
+    → get_elem? l (3 * i + 2) ≡ some x2
+    → encode a (take (3 * (i + 1)) l) ≡ encode a (take (3 * i) l) ++ quad a x0 x1 x2
+encode-next-group a l i x0 x1 x2 f0 f1 f2 =
+    let t1 : take (3 * i + 1) l ≡ take (3 * i) l ++ [ x0 ] = take_next l (3 * i) f0 in
+    let t2 : take (3 * i + 1 + 1) l ≡ take (3 * i + 1) l ++ [ x1 ] = take_next l (3 * i + 1) f1 in
+    let e2 : 3 * i + 1 + 1 ≡ 3 * i + 2 = omega in
+    let t3 : take (3 * i + 2 + 1) l ≡ take (3 * i + 2) l ++ [ x2 ] = take_next l (3 * i + 2) f2 in
+    let e3 : 3 * (i + 1) ≡ 3 * i + 2 + 1 = omega in
+    let fits : 3 * i ≤ length l = omega (at_bound l (3 * i) f0) in
+    let size : length (take (3 * i) l) ≡ 3 * i = length-take_of_le (3 * i) l fits in
+    let whole : take (3 * (i + 1)) l ≡ take (3 * i) l ++ [ x0, x1, x2 ] =
+      ap (λ m. take m l) e3 ∙ t3 ∙ ap (λ it. it ++ [ x2 ]) (sym (ap (λ m. take m l) e2) ∙ t2)
+      ∙ ap (λ it. it ++ [ x1 ] ++ [ x2 ]) t1
+      ∙ append_assoc (take (3 * i) l ++ [ x0 ]) [ x1 ] [ x2 ]
+      ∙ append_assoc (take (3 * i) l) [ x0 ] [ x1, x2 ] in
+    ap (encode a) whole
+    ∙ encode-append a (take (3 * i) l) [ x0, x1, x2 ] (omega size)
+    ∙ ap (λ it. encode a (take (3 * i) l) ++ it) (append-nil (quad a x0 x1 x2))
+
+-- ---- The last group
+
+-- A list of four.
+pub as-four : (q : List ℕ) → length q ≡ 4 → q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ]
+as-four [] h = absurd (omega h)
+as-four (q0 ∷ []) h = absurd (omega h)
+as-four (q0 ∷ q1 ∷ []) h = absurd (omega h)
+as-four (q0 ∷ q1 ∷ q2 ∷ []) h = absurd (omega h)
+as-four (q0 ∷ q1 ∷ q2 ∷ q3 ∷ []) h = refl
+as-four (q0 ∷ q1 ∷ q2 ∷ q3 ∷ q4 ∷ rest) h = absurd (omega h)
+
+-- The group that the code writes last, and how many of its characters.
+abbrev pub last_group : (padded : Bool) (r : ℕ) (q : List ℕ) → List ℕ
+last_group true r q = [ get_or q 0 0, get_or q 1 0, cond (eqb r 1) 61 (get_or q 2 0), 61 ]
+last_group false r q = q
+
+pub last-text : (a : Alphabet) (rest : List ℕ)
+    → length rest < 3
+    → take (encoded_len a.padded (length rest))
+        (last_group a.padded (length rest) (quad a (get_or rest 0 0) (get_or rest 1 0) 0))
+      ≡ encode a rest
+last-text a rest short = by a.padded refl rest short
+  where
+    by : (p : Bool) → a.padded ≡ p → (rest : List ℕ) → length rest < 3
+        → take (encoded_len p (length rest)) (last_group p (length rest) (quad a (get_or rest 0 0) (get_or rest 1 0) 0))
+          ≡ encode a rest
+    by true e [] _ = refl
+    by false e [] _ = refl
+    by true e (x0 ∷ []) _ =
+        let q = quad a x0 0 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 0 0) in
+        rw (e, four) refl
+    by false e (x0 ∷ []) _ =
+        let q = quad a x0 0 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 0 0) in
+        rw (e, four) refl
+    by true e (x0 ∷ x1 ∷ []) _ =
+        let q = quad a x0 x1 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 x1 0) in
+        rw (e, four) refl
+    by false e (x0 ∷ x1 ∷ []) _ =
+        let q = quad a x0 x1 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 x1 0) in
+        rw (e, four) refl
+    by p e (x0 ∷ x1 ∷ x2 ∷ more) long = absurd (omega long)
+
+-- ---- Reading the last bytes
+
+pub got : (l : List ℕ) (n v : ℕ) → get_elem? l n ≡ some v → get_or l n 0 ≡ v
+got l n v found =
+    let inside : n < length l = at_bound l n found in
+    let both : some v ≡ some (get_or l n 0) = sym found ∙ get_elem?-eq-get_or l 0 inside in
+    sym (cc only (both))
+
+pub rest-at : (src : List ℕ) (f k v : ℕ) → get_elem? src (f + k) ≡ some v → get_or (drop f src) k 0 ≡ v
+rest-at src f k v found = get_or-drop f src k 0 ∙ got src (f + k) v found
+
+pub rest-none : (src : List ℕ) (f k : ℕ) → length src - f ≤ k → get_or (drop f src) k 0 ≡ 0
+rest-none src f k past = get_or-eq_default (drop f src) 0 (rw (length-drop f src) past)
+
+pub encoded-rest : (p : Bool) (n : ℕ)
+    → (4 * (n / 3) ≤ encoded_len p n) × (encoded_len p n - 4 * (n / 3) ≡ encoded_len p (n - 3 * (n / 3)))
+encoded-rest true n = (omega, omega)
+encoded-rest false n =
+    let e : 4 * n % 3 ≡ 4 * (n - 3 * (n / 3)) % 3 = omega in
+    rw e (omega, omega)
+
+-- ---- The length of the text
+
+pub encoded-step : (p : Bool) (n : ℕ) → encoded_len p (n + 3) ≡ encoded_len p n + 4
+encoded-step true n = omega
+encoded-step false n = let e : 4 * (n + 3) % 3 ≡ 4 * n % 3 = omega in rw e omega
+
+pub length-encode : (a : Alphabet) (xs : List ℕ) → length (encode a xs) ≡ encoded_len a.padded (length xs)
+length-encode a xs = by a.padded refl xs
+  where
+    by : (p : Bool) → a.padded ≡ p → (xs : List ℕ) → length (encode a xs) ≡ encoded_len p (length xs)
+    by true e [] = refl
+    by false e [] = refl
+    by true e (x0 ∷ []) =
+        let q = quad a x0 0 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 0 0) in
+        rw (e, four) refl
+    by false e (x0 ∷ []) =
+        let q = quad a x0 0 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 0 0) in
+        rw (e, four) refl
+    by true e (x0 ∷ x1 ∷ []) =
+        let q = quad a x0 x1 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 x1 0) in
+        rw (e, four) refl
+    by false e (x0 ∷ x1 ∷ []) =
+        let q = quad a x0 x1 0 in
+        let four : q ≡ [ get_or q 0 0, get_or q 1 0, get_or q 2 0, get_or q 3 0 ] = as-four q (length-quad a x0 x1 0) in
+        rw (e, four) refl
+    by p e (x0 ∷ x1 ∷ x2 ∷ xs) =
+        let n : length (x0 ∷ x1 ∷ x2 ∷ xs) ≡ length xs + 3 = omega in
+        length-append (quad a x0 x1 x2) (encode a xs)
+        ∙ ap (λ m. m + length (encode a xs)) (length-quad a x0 x1 x2)
+        ∙ ap (λ m. 4 + m) (by p e xs)
+        ∙ (let c : 4 + encoded_len p (length xs) ≡ encoded_len p (length xs) + 4 = omega in c)
+        ∙ sym (encoded-step p (length xs))
+        ∙ ap (encoded_len p) (sym n)
+
+-- The text is the start of the slice.
+pub front-text : (a : Alphabet) (src now old : List ℕ) (n : ℕ)
+    → n ≡ encoded_len a.padded (length src)
+    → now ≡ encode a src ++ drop n old
+    → take n now ≡ encode a src
+front-text a src now old n size is =
+    ap (take n) is
+    ∙ ap (λ m. take m (encode a src ++ drop n old)) (size ∙ sym (length-encode a src))
+    ∙ take_left (encode a src) (drop n old)
+
+-- ---- The text is ASCII, so it is valid UTF-8
+
+pub ascii-nil : IsAscii []
+ascii-nil i byte below _ = absurd (omega below)
+
+pub ascii-cons : (x : ℕ) (rest : List ℕ) → x < 128 → IsAscii rest → IsAscii (x ∷ rest)
+ascii-cons x rest small more zero byte _ at = let is : x ≡ byte = cc only at in rw (← is) small
+ascii-cons x rest small more (suc i) byte below at = more i byte (omega below) at
+
+pub ascii-append : (xs ys : List ℕ) → IsAscii xs → IsAscii ys → IsAscii (xs ++ ys)
+ascii-append [] ys _ h = h
+ascii-append (x ∷ xs) ys h1 h2 =
+    ascii-cons x (xs ++ ys) (h1 0 x omega refl) (ascii-append xs ys (λ i b below at. h1 (suc i) b (omega below) at) h2)
+
+pub ascii-take : (n : ℕ) (xs : List ℕ) → IsAscii xs → IsAscii (take n xs)
+unfolding take
+ascii-take zero xs _ = ascii-nil
+ascii-take (suc n) [] _ = ascii-nil
+ascii-take (suc n) (x ∷ xs) h =
+    ascii-cons x (take n xs) (h 0 x omega refl) (ascii-take n xs (λ i b below at. h (suc i) b (omega below) at))
+
+ascii-pads : (n : ℕ) → IsAscii (pads n)
+ascii-pads zero = ascii-nil
+ascii-pads (suc n) = ascii-cons 61 (pads n) omega (ascii-pads n)
+
+ascii-padding : (p : Bool) (n : ℕ) → IsAscii (cond p (pads n) [])
+ascii-padding true n = ascii-pads n
+ascii-padding false n = ascii-nil
+
+ascii-four : (c0 c1 c2 c3 : ℕ) → c0 < 128 → c1 < 128 → c2 < 128 → c3 < 128 → IsAscii [ c0, c1, c2, c3 ]
+ascii-four c0 c1 c2 c3 h0 h1 h2 h3 =
+    ascii-cons c0 [ c1, c2, c3 ] h0 (ascii-cons c1 [ c2, c3 ] h1 (ascii-cons c2 [ c3 ] h2 (ascii-cons c3 [] h3 ascii-nil)))
+
+ascii-quad : (a : Alphabet) (b0 b1 b2 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256 → IsAscii (quad a b0 b1 b2)
+ascii-quad a b0 b1 b2 h0 h1 h2 = by a.lsb refl
+  where
+    s : (v : ℕ) → v < 64 → a.sym v < 128
+    s v small = a.sym-ascii v small
+    by : (l : Bool) → a.lsb ≡ l → IsAscii (quad a b0 b1 b2)
+    by false e =
+        rw (quad-msb a b0 b1 b2 e)
+          (ascii-four _ _ _ _ (s (b0 / 4) omega) (s ((b0 % 4) * 16 + b1 / 16) omega) (s ((b1 % 16) * 4 + b2 / 64) omega)
+            (s (b2 % 64) omega))
+    by true e =
+        rw (quad-lsb a b0 b1 b2 e)
+          (ascii-four _ _ _ _ (s (b0 % 64) omega) (s ((b1 % 16) * 4 + b0 / 64) omega) (s ((b2 % 4) * 16 + b1 / 16) omega)
+            (s (b2 / 4) omega))
+
+pub encode-ascii : (a : Alphabet) (xs : List ℕ) → AreBytes xs → IsAscii (encode a xs)
+encode-ascii a [] _ = ascii-nil
+encode-ascii a (x0 ∷ []) h =
+    ascii-append _ _ (ascii-take 2 _ (ascii-quad a x0 0 0 h.0 omega omega)) (ascii-padding a.padded 2)
+encode-ascii a (x0 ∷ x1 ∷ []) h =
+    ascii-append _ _ (ascii-take 3 _ (ascii-quad a x0 x1 0 h.0 h.1.0 omega)) (ascii-padding a.padded 1)
+encode-ascii a (x0 ∷ x1 ∷ x2 ∷ xs) h =
+    ascii-append _ _ (ascii-quad a x0 x1 x2 h.0 h.1.0 h.1.1.0) (encode-ascii a xs h.1.1.1)
+
+pub encode-utf8 : (a : Alphabet) (xs text : List ℕ) → AreBytes xs → text ≡ encode a xs → IsUtf8 text
+encode-utf8 a xs text fine is = rw is (utf8_of_ascii (encode a xs) (encode-ascii a xs fine))
+
+-- A `Some` from `encoded_len_inner`.
+pub some-cond : (c : Bool) (x y : ℕ) (r : Option ℕ) → r ≡ Some x → r ≡ cond c (Some y) None → (c ≡ true) × (x ≡ y)
+some-cond true x y r h k = (refl, cc only (h, k))
+some-cond false x y r h k = absurd (cc only (h, k))
+
+pub elen-found : (a : Alphabet) (p : Bool) (n field : ℕ) (src : List ℕ) (r : Option ℕ)
+    → p ≡ a.padded → n ≡ length src → r ≡ Some field → r ≡ cond (countable n) (Some (encoded_len p n)) None
+    → (field ≡ encoded_len a.padded (length src)) × (countable (length src) ≡ true)
+elen-found a p n field src r ep en h k =
+    let found = some-cond (countable n) field (encoded_len p n) r h k in
+    (found.1 ∙ rw (ep, en) refl, rw (← en) found.0)

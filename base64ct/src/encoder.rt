@@ -1,0 +1,354 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! `Encoder`: Base64 written a piece at a time into a slice, with lines wrapped or not.
+
+use crate::encoding::{put, Encoding, PAD};
+use crate::{Error, LineEnding};
+use std::marker::{Model, PhantomData};
+
+ghost { from native.List use drop, take };
+ghost { from Rattle.core.specs.Text.Str use IsAscii };
+
+/// The shortest line that `new_wrapped` takes.
+const MIN_LINE_WIDTH: usize = 4;
+
+/// Writes the Base64 text of the bytes it is given into a slice, three bytes at a time; the bytes of a group not yet
+/// whole wait in the encoder. `E` is the encoding, such as `Base64`.
+#[derive(Drop)]
+pub struct Encoder<'o, E: Encoding> {
+    output: &'o mut [u8],
+    position: usize,
+    block: [u8; 3],
+    block_len: usize,
+    wrapped: bool,
+    width: usize,
+    left: usize,
+    ending: LineEnding,
+    encoding: PhantomData<E>,
+    ghost inside: { position ≤ length output.old },
+    ghost short: { block_len < 3 },
+    ghost wide: { wrapped ≡ true → (4 ≤ width) × (left ≤ width) },
+    ghost ascii: { IsAscii (take position output.old) },
+}
+
+impl<'o, E: Encoding> Model for Encoder<'o, E> {
+    ghost Value = { specs.Writing };
+    ghost Encoder = {
+        λ output position block block_len wrapped width left ending encoding. record {
+            last = output.new;
+            pending = take block_len block;
+            at = record {
+                room = length output.old;
+                text = take position output.old;
+                wrapped = wrapped;
+                width = width;
+                ending = specs.ending_bytes ending;
+                left = left;
+            };
+        }
+    };
+    ghost any = {
+        record {
+            last = [];
+            pending = [];
+            at = record { room = 0; text = []; wrapped = false; width = 0; ending = []; left = 0 };
+        }
+    };
+}
+
+impl<'o, E: Encoding> Encoder<'o, E> {
+    /// An encoder that writes into `output`, without line endings. The error is `InvalidLength` if `output` is empty.
+    pub fn new(output: &'o mut [u8]) -> Result<Self, Error>
+        ensures {
+            cond (eqb (length output.old) 0)
+              (elim result [ Ok _ ↦ ⊥ | Err e ↦ e ≡ types.InvalidLength ])
+              (elim result [
+                | Ok enc ↦ enc ≡ record {
+                    last = output.new;
+                    pending = [];
+                    at = record { room = length output.old; text = []; wrapped = false; width = 0;
+                                  ending = [ 10 ]; left = 0 };
+                  }
+                | Err _ ↦ ⊥
+              ])
+        }
+    {
+        if output.is_empty() {
+            return Err(Error::InvalidLength);
+        }
+        Ok(Encoder {
+            output,
+            position: 0,
+            block: [0; 3],
+            block_len: 0,
+            wrapped: false,
+            width: 0,
+            left: 0,
+            ending: LineEnding::LF,
+            encoding: PhantomData,
+        })
+    }
+
+    /// An encoder that writes into `output` in lines of `width` characters, each but the last ended by `ending`. The
+    /// error is `InvalidLength` if `output` is empty or `width` is less than 4.
+    pub fn new_wrapped(output: &'o mut [u8], width: usize, ending: LineEnding) -> Result<Self, Error>
+        ensures {
+            cond (eqb (length output.old) 0 || ltb width 4)
+              (elim result [ Ok _ ↦ ⊥ | Err e ↦ e ≡ types.InvalidLength ])
+              (elim result [
+                | Ok enc ↦ enc ≡ record {
+                    last = output.new;
+                    pending = [];
+                    at = record { room = length output.old; text = []; wrapped = true; width = width;
+                                  ending = specs.ending_bytes ending; left = width };
+                  }
+                | Err _ ↦ ⊥
+              ])
+        }
+    {
+        if output.is_empty() {
+            return Err(Error::InvalidLength);
+        }
+        if width < MIN_LINE_WIDTH {
+            return Err(Error::InvalidLength);
+        }
+        Ok(Encoder {
+            output,
+            position: 0,
+            block: [0; 3],
+            block_len: 0,
+            wrapped: true,
+            width,
+            left: width,
+            ending,
+            encoding: PhantomData,
+        })
+    }
+
+    /// Writes the text of every whole group of three that the bytes waiting and `input` make, and keeps the rest
+    /// waiting. If that text doesn't fit, the error is `InvalidLength`, and the encoder is as it was.
+    pub fn encode(&mut self, input: &[u8]) -> Result<(), Error>
+        ensures {
+            elim (specs.pushed E-Encoding.alpha self.old input.now) [
+              | Some s ↦ (result ≡ Ok tt) × (self.new ≡ s)
+              | None ↦ (result ≡ Err types.InvalidLength) × (self.new ≡ self.old)
+            ]
+        }
+    {
+        match push::<E>(
+            &mut *self.output,
+            self.position,
+            self.left,
+            self.block,
+            self.block_len,
+            input,
+            self.wrapped,
+            self.width,
+            self.ending,
+        ) {
+            Some((at, line, bytes, count)) => {
+                self.position = at;
+                self.left = line;
+                self.block = bytes;
+                self.block_len = count;
+                Ok(())
+            }
+            None => Err(Error::InvalidLength),
+        }
+    }
+
+    /// Writes the text of the bytes still waiting, and gives the whole text, at the start of the output slice. If
+    /// that doesn't fit, the error is `InvalidLength`.
+    pub fn finish(self) -> Result<&'o str, Error>
+        ensures {
+            elim (specs.finished E-Encoding.alpha self) [
+              | Some c ↦ elim result [ | Ok text ↦ text.now ≡ c.text | Err _ ↦ ⊥ ]
+              | None ↦ elim result [ | Ok _ ↦ ⊥ | Err e ↦ e ≡ types.InvalidLength ]
+            ]
+        }
+    {
+        match self.finish_with_remaining() {
+            Ok((text, _)) => Ok(text),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// As `finish`, and gives the rest of the output slice too.
+    pub fn finish_with_remaining(self) -> Result<(&'o str, &'o mut [u8]), Error>
+        ensures {
+            elim (specs.finished E-Encoding.alpha self) [
+              | Some c ↦ elim result [
+                  | Ok r ↦ (r.0.now ≡ c.text) × (length r.1.old ≡ c.room - length c.text) × (self.last ≡ c.text ++ r.1.new)
+                  | Err _ ↦ ⊥
+                ]
+              | None ↦ elim result [ | Ok _ ↦ ⊥ | Err e ↦ e ≡ types.InvalidLength ]
+            ]
+        }
+    {
+        let Encoder { output, position, block, block_len, wrapped, width, left, ending, encoding: _ } = self;
+        let mut at = position;
+        if block_len > 0 {
+            let last = tail_group::<E>(block, block_len);
+            let n = if E::is_padded() { 4 } else { block_len + 1 };
+            match put_group(&mut *output, position, left, last, n, wrapped, width, ending) {
+                Some((p, _)) => at = p,
+                None => return Err(Error::InvalidLength),
+            }
+        }
+        let (front, rest) = output.split_at_mut(at);
+        let text: &'o [u8] = front;
+        Ok((unsafe { core::str::from_utf8_unchecked(text) }, rest))
+    }
+
+    /// How long the text written so far is.
+    pub fn position(&self) -> usize
+        ensures { result ≡ length self.now.at.text }
+    {
+        self.position
+    }
+}
+
+/// The text of the first `have` bytes of `block`, padded if the alphabet pads, as a group of four characters of which
+/// the first `encoded_len` are used.
+fn tail_group<E: Encoding>(block: [u8; 3], have: usize) -> [u8; 4]
+    requires { have < 3 }
+    ensures {
+        take (specs.encoded_len E-Encoding.alpha.padded have) result ≡ specs.encode E-Encoding.alpha (take have block)
+    }
+{
+    let padded = E::is_padded();
+    let b0 = if have > 0 { block[0] } else { 0 };
+    let b1 = if have > 1 { block[1] } else { 0 };
+    let quad = E::encode_3bytes(b0, b1, 0);
+    let last = if padded {
+        let c2 = if have == 1 { PAD } else { quad[2] };
+        [quad[0], quad[1], c2, PAD]
+    } else {
+        quad
+    };
+    last
+}
+
+/// The bytes of a line ending, at the start of a group.
+fn ending_group(ending: LineEnding) -> [u8; 4]
+    ensures { take (length (specs.ending_bytes ending)) result ≡ specs.ending_bytes ending }
+{
+    match ending {
+        LineEnding::CR => [0x0d, 0, 0, 0],
+        LineEnding::LF => [0x0a, 0, 0, 0],
+        LineEnding::CRLF => [0x0d, 0x0a, 0, 0],
+    }
+}
+
+/// The group without its first `by` characters.
+fn shift(group: [u8; 4], by: usize) -> [u8; 4]
+    requires { by ≤ 4 }
+    ensures { take (4 - by) result ≡ drop by group }
+{
+    let c0 = if by < 4 { group[by] } else { 0 };
+    let c1 = if by < 3 { group[by + 1] } else { 0 };
+    let c2 = if by < 2 { group[by + 2] } else { 0 };
+    let c3 = if by < 1 { group[by + 3] } else { 0 };
+    [c0, c1, c2, c3]
+}
+
+/// Writes the first `n` characters of a group at `pos`, with a line ending where the line is full, as the crate's
+/// `insert_newlines` does; gives where the text then ends and how many characters the line still takes. `None` if
+/// they don't fit, and then `dst` stays as it was.
+fn put_group(
+    dst: &mut [u8],
+    pos: usize,
+    left: usize,
+    group: [u8; 4],
+    n: usize,
+    wrapped: bool,
+    width: usize,
+    ending: LineEnding,
+) -> Option<(usize, usize)>
+    requires { (n ≤ 4) × (pos ≤ length dst.old) × (wrapped ≡ true → (4 ≤ width) × (left ≤ width)) }
+    ensures {
+        elim (specs.group_out (specs.cursor (length dst.old) (take pos dst.old) wrapped width ending left)
+                (take n group)) [
+          | None ↦ (result ≡ None) × (dst.new ≡ dst.old)
+          | Some p ↦ (result ≡ Some (pos + length p.0, p.1))
+              × (dst.new ≡ take pos dst.old ++ p.0 ++ drop (pos + length p.0) dst.old)
+        ]
+    }
+    ensures bounds {
+        elim result [ | Some r ↦ (r.0 ≤ length dst.old) × (wrapped ≡ true → r.1 ≤ width) | None ↦ ⊤ ]
+    }
+{
+    if !wrapped || n <= left {
+        if dst.len() - pos < n {
+            return None;
+        }
+        put(dst, pos, group, n);
+        let l = if wrapped { left - n } else { left };
+        Some((pos + n, l))
+    } else {
+        let el = ending.len();
+        if dst.len() - pos <= n + el {
+            return None;
+        }
+        let e = ending_group(ending);
+        let rest = shift(group, left);
+        put(dst, pos, group, left);
+        put(dst, pos + left, e, el);
+        put(dst, pos + left + el, rest, n - left);
+        Some((pos + n + el, width - (n - left)))
+    }
+}
+
+/// Writes the text of every whole group of three that the `have` bytes waiting in `block` and `input` make, after
+/// the text at `pos`; gives where the text then ends, how many characters the line then takes, and the bytes left
+/// waiting. `None` if it doesn't fit. The text before `pos` stays as it was either way.
+fn push<E: Encoding>(
+    dst: &mut [u8],
+    pos: usize,
+    left: usize,
+    block: [u8; 3],
+    have: usize,
+    input: &[u8],
+    wrapped: bool,
+    width: usize,
+    ending: LineEnding,
+) -> Option<(usize, usize, [u8; 3], usize)>
+    requires { (pos ≤ length dst.old) × (have < 3) × (wrapped ≡ true → (4 ≤ width) × (left ≤ width)) }
+    ensures {
+        (length dst.new ≡ length dst.old) × (take pos dst.new ≡ take pos dst.old)
+        × elim result [
+          | None ↦ specs.put_text (specs.cursor (length dst.old) (take pos dst.old) wrapped width ending left)
+              (specs.encode E-Encoding.alpha (take (specs.whole (take have block ++ input.now)) (take have block ++ input.now)))
+              ≡ None
+          | Some r ↦ (r.0 ≤ length dst.old) × (r.3 < 3) × (wrapped ≡ true → r.1 ≤ width)
+              × (take r.3 r.2 ≡ drop (specs.whole (take have block ++ input.now)) (take have block ++ input.now))
+              × (specs.put_text (specs.cursor (length dst.old) (take pos dst.old) wrapped width ending left)
+                   (specs.encode E-Encoding.alpha (take (specs.whole (take have block ++ input.now)) (take have block ++ input.now)))
+                 ≡ Some (specs.cursor (length dst.old) (take r.0 dst.new) wrapped width ending r.1))
+        ]
+    }
+{
+    let mut at = pos;
+    let mut line = left;
+    let mut bytes = block;
+    let mut count = have;
+    let mut i = 0;
+    'bytes: while i < input.len() {
+        bytes[count] = input[i];
+        count += 1;
+        i += 1;
+        if count == 3 {
+            let quad = E::encode_3bytes(bytes[0], bytes[1], bytes[2]);
+            match put_group(dst, at, line, quad, 4, wrapped, width, ending) {
+                Some((p, l)) => {
+                    at = p;
+                    line = l;
+                }
+                None => return None,
+            }
+            count = 0;
+        }
+    }
+    Some((at, line, bytes, count))
+}

@@ -1,0 +1,1109 @@
+-- Copyright 2026 The base64ct-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bits
+pub mod Decode
+pub mod Slices
+pub mod Stream
+pub mod Tables
+pub mod Text
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base64ct.crate.proofs.Bits use
+    dec-lsb, dec-msb, enc-lsb-1, enc-lsb-2, flag, flag-zero, low6, quad-lsb, quad-msb, wide-some
+from Rattle.base64ct.crate.proofs.Decode use block-step, chosen-no, chosen-yes, ends, false-of, first-ok, lax-ends, compare-step, length-unpad, same-at, or-flag, or-flags, rest-chars, unpadded-at
+from native.Bits use bit_or-eq-zero_iff
+from Rattle.base64ct.crate.proofs.Slices use fill, put-init, put-step
+from Rattle.base64ct.crate.proofs.Stream use
+    out-cross, out-fits, out-plain, paste-join, put_text-append, put_text-group, group-some, group-none, cursor-update,
+    step-short, step-full, grow, groups-length, encode-three, take-set-before, take-front-kept, take-new-text, then_put,
+    ending-ascii, put_text-ascii, last-put
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from native.List use take-append_of_le, length-append
+from Rattle.base64ct.crate.proofs.Text use encode-ascii
+from Rattle.base64ct.specs use AreBytes, bytes-append, bytes-take
+from Rattle.base64ct.crate.proofs.Decode use three-of
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, take_next
+from native.List use length-set, set
+from std.List use append_assoc
+from native.List use drop-take, take-take
+from native.Nat use min-eq_left
+from Rattle.base64ct.crate.proofs.Text use
+    encode-append, encode-next-group, encode-take-groups, encode-utf8, encoded-rest, front-text, got, last-text,
+    last_group, rest-at, rest-none, elen-found
+from Rattle.base64ct.crate.proofs.Tables use
+    bcrypt_dec, bcrypt_enc, crypt_dec, crypt_enc, letters_dec, letters_enc,
+    bcrypt-dec, bcrypt-enc, crypt-dec, crypt-enc, pbkdf2-dec, pbkdf2-enc, standard-dec, standard-enc, url-dec, url-enc
+from Rattle.base64ct.specs use after_group, whole, put_text, put_group, group_out, cursor, quad, each_byte, add16, all_some, encode, encoded_len, over, quad, sub16, within
+from Prim.Native.Nat use bit_or
+from std.Bool use cond, false, true
+from native.Bool use ltb
+from std.List use [], ◌∷◌
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.base64ct.crate.needs as needs
+from native.Bits use bit_and-two-pow-sub-one
+from RattleGenerated.Prelude use Err, Ok, Result, inl, inr, ◌⊎◌
+from Rattle.base64ct.types use Error
+from native.List use length-append, take, take_left
+from std.List use List
+from native.List use drop, drop_of_length-le, get_or, length, length-drop, length-take_of_le, take, take-append-drop, take_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.Bool use eqb, leb, ltb
+from Prim.Native.Nat use bit_xor
+from Rattle.base64ct.specs use decoded_len, groups_ok, is_pad, last_matches, pad_ok, raw, unpad
+from std.Bool use not, ◌&&◌, ◌||◌
+from std.Option use none, some
+from RattleGenerated.Prelude use ⊤
+from native.List use get_elem?
+use Rattle.base64ct.specs as specs
+from Rattle.std.contracts use string-String-read-Hidden
+from std.List use append-nil, ◌++◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- One character
+
+pub alphabet-low-returns {𝓁} : needs.alphabet-low-returns-goal {𝓁}
+alphabet-low-returns known = bit_and-two-pow-sub-one 8 known.args.x
+
+pub alphabet-over-returns {𝓁} : needs.alphabet-over-returns-goal {𝓁}
+unfolding over sub16
+alphabet-over-returns known = rw known.wrapping_sub.ensures.value
+
+pub alphabet-within-returns {𝓁} : needs.alphabet-within-returns-goal {𝓁}
+unfolding within sub16
+alphabet-within-returns known = rw (known.wrapping_sub.ensures.value, known.wrapping_sub-2.ensures.value)
+
+pub alphabet-range-returns {𝓁} : needs.alphabet-range-returns-goal {𝓁}
+unfolding add16
+alphabet-range-returns known = known.within.ensures.value ∙ rw known.wrapping_add.ensures.value
+
+pub alphabet-encode_standard-returns {𝓁} : needs.alphabet-encode_standard-returns-goal {𝓁}
+unfolding add16
+alphabet-encode_standard-returns known =
+    let chain : known.low.result ≡ letters_enc 65521 3 known.args.src =
+      rw (known.low.ensures.value, known.wrapping_add-diff-4.ensures.value, known.over-4.ensures.value, known.wrapping_add-diff-3.ensures.value, known.over-3.ensures.value, known.wrapping_add-diff-2.ensures.value, known.over-2.ensures.value, known.wrapping_add-diff.ensures.value, known.over.ensures.value, known.diff.is) in
+    chain ∙ standard-enc known.args.src known.requires
+
+pub alphabet-encode_url-returns {𝓁} : needs.alphabet-encode_url-returns-goal {𝓁}
+unfolding add16
+alphabet-encode_url-returns known =
+    let chain : known.low.result ≡ letters_enc 65523 49 known.args.src =
+      rw (known.low.ensures.value, known.wrapping_add-diff-4.ensures.value, known.over-4.ensures.value, known.wrapping_add-diff-3.ensures.value, known.over-3.ensures.value, known.wrapping_add-diff-2.ensures.value, known.over-2.ensures.value, known.wrapping_add-diff.ensures.value, known.over.ensures.value, known.diff.is) in
+    chain ∙ url-enc known.args.src known.requires
+
+pub alphabet-encode_pbkdf2-returns {𝓁} : needs.alphabet-encode_pbkdf2-returns-goal {𝓁}
+unfolding add16
+alphabet-encode_pbkdf2-returns known =
+    let chain : known.low.result ≡ letters_enc 65524 0 known.args.src =
+      rw (known.low.ensures.value, known.wrapping_add-diff-4.ensures.value, known.over-4.ensures.value, known.wrapping_add-diff-3.ensures.value, known.over-3.ensures.value, known.wrapping_add-diff-2.ensures.value, known.over-2.ensures.value, known.wrapping_add-diff.ensures.value, known.over.ensures.value, known.diff.is) in
+    chain ∙ pbkdf2-enc known.args.src known.requires
+
+pub alphabet-encode_bcrypt-returns {𝓁} : needs.alphabet-encode_bcrypt-returns-goal {𝓁}
+unfolding add16
+alphabet-encode_bcrypt-returns known =
+    let chain : known.low.result ≡ bcrypt_enc known.args.src =
+      rw (known.low.ensures.value, known.wrapping_add-diff-3.ensures.value, known.over-3.ensures.value, known.wrapping_add-diff-2.ensures.value, known.over-2.ensures.value, known.wrapping_add-diff.ensures.value, known.over.ensures.value, known.diff.is) in
+    chain ∙ bcrypt-enc known.args.src known.requires
+
+pub alphabet-encode_crypt-returns {𝓁} : needs.alphabet-encode_crypt-returns-goal {𝓁}
+unfolding add16
+alphabet-encode_crypt-returns known =
+    let chain : known.low.result ≡ crypt_enc known.args.src =
+      rw (known.low.ensures.value, known.wrapping_add-diff-2.ensures.value, known.over-2.ensures.value, known.wrapping_add-diff.ensures.value, known.over.ensures.value, known.diff.is) in
+    chain ∙ crypt-enc known.args.src known.requires
+
+pub alphabet-decode_standard-returns {𝓁} : needs.alphabet-decode_standard-returns-goal {𝓁}
+unfolding add16
+alphabet-decode_standard-returns known =
+    let chain : known.wrapping_add-ret-5.result ≡ letters_dec 43 47 known.args.src =
+      rw (known.wrapping_add-ret-5.ensures.value, known.wrapping_add-ret-4.ensures.value, known.wrapping_add-ret-3.ensures.value, known.wrapping_add-ret-2.ensures.value, known.wrapping_add-ret.ensures.value, known.equal-2.ensures.value, known.equal.ensures.value, known.range-3.ensures.value, known.range-2.ensures.value, known.range.ensures.value, known.s.is) in
+    chain ∙ standard-dec known.args.src known.ranges.src
+
+pub alphabet-decode_url-returns {𝓁} : needs.alphabet-decode_url-returns-goal {𝓁}
+unfolding add16
+alphabet-decode_url-returns known =
+    let chain : known.wrapping_add-ret-5.result ≡ letters_dec 45 95 known.args.src =
+      rw (known.wrapping_add-ret-5.ensures.value, known.wrapping_add-ret-4.ensures.value, known.wrapping_add-ret-3.ensures.value, known.wrapping_add-ret-2.ensures.value, known.wrapping_add-ret.ensures.value, known.equal-2.ensures.value, known.equal.ensures.value, known.range-3.ensures.value, known.range-2.ensures.value, known.range.ensures.value, known.s.is) in
+    chain ∙ url-dec known.args.src known.ranges.src
+
+pub alphabet-decode_pbkdf2-returns {𝓁} : needs.alphabet-decode_pbkdf2-returns-goal {𝓁}
+unfolding add16
+alphabet-decode_pbkdf2-returns known =
+    let chain : known.wrapping_add-ret-5.result ≡ letters_dec 46 47 known.args.src =
+      rw (known.wrapping_add-ret-5.ensures.value, known.wrapping_add-ret-4.ensures.value, known.wrapping_add-ret-3.ensures.value, known.wrapping_add-ret-2.ensures.value, known.wrapping_add-ret.ensures.value, known.equal-2.ensures.value, known.equal.ensures.value, known.range-3.ensures.value, known.range-2.ensures.value, known.range.ensures.value, known.s.is) in
+    chain ∙ pbkdf2-dec known.args.src known.ranges.src
+
+pub alphabet-decode_bcrypt-returns {𝓁} : needs.alphabet-decode_bcrypt-returns-goal {𝓁}
+unfolding add16
+alphabet-decode_bcrypt-returns known =
+    let chain : known.wrapping_add-ret-4.result ≡ bcrypt_dec known.args.src =
+      rw (known.wrapping_add-ret-4.ensures.value, known.wrapping_add-ret-3.ensures.value, known.wrapping_add-ret-2.ensures.value, known.wrapping_add-ret.ensures.value, known.range-4.ensures.value, known.range-3.ensures.value, known.range-2.ensures.value, known.range.ensures.value, known.s.is) in
+    chain ∙ bcrypt-dec known.args.src known.ranges.src
+
+pub alphabet-decode_crypt-returns {𝓁} : needs.alphabet-decode_crypt-returns-goal {𝓁}
+unfolding add16
+alphabet-decode_crypt-returns known =
+    let chain : known.wrapping_add-ret-3.result ≡ crypt_dec known.args.src =
+      rw (known.wrapping_add-ret-3.ensures.value, known.wrapping_add-ret-2.ensures.value, known.wrapping_add-ret.ensures.value, known.range-3.ensures.value, known.range-2.ensures.value, known.range.ensures.value, known.s.is) in
+    chain ∙ crypt-dec known.args.src known.ranges.src
+
+-- ---- One group
+
+pub encoding-Encoding-encode_3bytes-returns {𝓁} : needs.encoding-Encoding-encode_3bytes-returns-goal {𝓁}
+encoding-Encoding-encode_3bytes-returns generics known =
+    elim known.if-is_lsb.branch [
+      | inl way ↦
+          rw (way.value-is, way.encode_6bits.ensures.value, way.encode_6bits-then-is_lsb.ensures.value,
+              way.encode_6bits-then-is_lsb-2.ensures.value, way.encode_6bits-then-is_lsb-3.ensures.value,
+              known.x0.is, known.x1.is, known.x2.is, low6 known.args.b0,
+              enc-lsb-1 known.args.b0 known.args.b1 known.ranges.b0 known.ranges.b1,
+              enc-lsb-2 known.args.b1 known.args.b2 known.ranges.b1 known.ranges.b2)
+            (sym (quad-lsb generics.Self-Encoding.alpha _ _ _ (sym known.is_lsb.ensures.value ∙ way.if-is_lsb.is)))
+      | inr way ↦
+          rw (way.value-is, way.encode_6bits-else-is_lsb.ensures.value, way.encode_6bits-else-is_lsb-2.ensures.value,
+              way.encode_6bits-else-is_lsb-3.ensures.value, way.encode_6bits-else-is_lsb-4.ensures.value,
+              known.x0.is, known.x1.is, known.x2.is, low6 known.args.b2,
+              enc-lsb-2 known.args.b1 known.args.b0 known.ranges.b1 known.ranges.b0,
+              enc-lsb-1 known.args.b2 known.args.b1 known.ranges.b2 known.ranges.b1)
+            (sym (quad-msb generics.Self-Encoding.alpha _ _ _ (sym known.is_lsb.ensures.value ∙ way.if-is_lsb.is)))
+    ]
+
+pub encoding-Encoding-decode_3bytes-returns {𝓁} : needs.encoding-Encoding-decode_3bytes-returns-goal {𝓁}
+encoding-Encoding-decode_3bytes-returns generics known =
+    let a = generics.Self-Encoding.alpha in
+    let err-eq :
+        bit_and (bit_or (bit_or (bit_or known.decode_6bits-v0.result known.decode_6bits-v1.result)
+          known.decode_6bits-v2.result) known.decode_6bits-v3.result / 2 ^ 8) 1
+        ≡ cond (all_some a [ known.args.c0, known.args.c1, known.args.c2, known.args.c3 ]) 0 1 =
+      rw (known.decode_6bits-v0.ensures.value, known.decode_6bits-v1.ensures.value,
+          known.decode_6bits-v2.ensures.value, known.decode_6bits-v3.ensures.value)
+        (flag (a.value known.args.c0) (a.value known.args.c1) (a.value known.args.c2) (a.value known.args.c3)) in
+    (err-eq, λ zero.
+      let ok = flag-zero (ltb (a.value known.args.c0) 64) (ltb (a.value known.args.c1) 64)
+        (ltb (a.value known.args.c2) 64) (ltb (a.value known.args.c3) 64) (sym err-eq ∙ zero) in
+      let s0 = wide-some (a.value known.args.c0) ok.0 in
+      let s1 = wide-some (a.value known.args.c1) ok.1 in
+      let s2 = wide-some (a.value known.args.c2) ok.2 in
+      let s3 = wide-some (a.value known.args.c3) ok.3 in
+      elim known.if-is_lsb.branch [
+        | inl way ↦
+            rw (way.bytes-is, known.decode_6bits-v0.ensures.value, known.decode_6bits-v1.ensures.value,
+                known.decode_6bits-v2.ensures.value, known.decode_6bits-v3.ensures.value, s0.0, s1.0, s2.0, s3.0,
+                sym known.is_lsb.ensures.value ∙ way.if-is_lsb.is)
+              (dec-lsb _ _ _ _ s0.1 s1.1 s2.1 s3.1)
+        | inr way ↦
+            rw (way.bytes-is, known.decode_6bits-v0.ensures.value, known.decode_6bits-v1.ensures.value,
+                known.decode_6bits-v2.ensures.value, known.decode_6bits-v3.ensures.value, s0.0, s1.0, s2.0, s3.0,
+                sym known.is_lsb.ensures.value ∙ way.if-is_lsb.is)
+              (dec-msb _ _ _ _ s0.1 s1.1 s2.1 s3.1)
+      ])
+
+-- ---- Writing
+
+pub encoding-put-chars-init {𝓁} : needs.encoding-put-chars-init-goal {𝓁}
+encoding-put-chars-init known = (omega, put-init known.args.dst.old known.args.at known.args.group)
+
+pub encoding-put-chars-preserved {𝓁} : needs.encoding-put-chars-preserved-goal {𝓁}
+encoding-put-chars-preserved known =
+    let at = known.args.at in
+    let k = known.chars.k in
+    let old = known.args.dst.old in
+    let g = known.args.group in
+    let inv = known.chars.invariant in
+    let room : at + k < length old = omega (known.requires.1, known.chars-test.is) in
+    let e : at + k + 1 ≡ at + (k + 1) = omega in
+    rw known.k.is
+      (omega (known.chars-test.is),
+       put-step old known.chars.dst g at k known.element-group.value room known.element-group.is inv.1
+       ∙ ap (λ m. take at old ++ take (k + 1) g ++ drop m old) e)
+
+pub encoding-write_text-blocks-preserved {𝓁} : needs.encoding-write_text-blocks-preserved-goal {𝓁}
+encoding-write_text-blocks-preserved generics known =
+    let a = generics.E-Encoding.alpha in
+    let i = known.blocks.i in
+    let src = known.args.src.now in
+    let old = known.args.dst.old in
+    let inv = known.blocks.invariant in
+    let q = known.encode_3bytes-quad.result in
+    let done = encode a (take (3 * i) src) in
+    let fits : 3 * i ≤ length src = omega (at_bound src (3 * i) known.element-src.is) in
+    let size : length done ≡ 4 * i = encode-take-groups a src i fits in
+    let step : known.borrow-put.new ≡ done ++ take 4 q ++ drop (4 * i + 4) old =
+      fill done (take 4 q) old known.blocks.dst known.borrow-put.new (4 * i) 4 size inv.1 known.put.ensures.value in
+    let q4 : take 4 q ≡ quad a known.element-src.value known.element-src-2.value known.element-src-3.value =
+      take_of_length-le q {i = 4} (omega (known.encode_3bytes-quad.range-length)) ∙ known.encode_3bytes-quad.ensures.value in
+    let next = encode-next-group a src i known.element-src.value known.element-src-2.value known.element-src-3.value
+      known.element-src.is known.element-src-2.is known.element-src-3.is in
+    let e : 4 * i + 4 ≡ 4 * (i + 1) = omega in
+    rw known.i.is
+      (omega (known.blocks-test.is),
+       step
+       ∙ ap (λ it. done ++ it ++ drop (4 * i + 4) old) q4
+       ∙ ap (λ it. it ++ drop (4 * i + 4) old) (sym next)
+       ∙ ap (λ m. encode a (take (3 * (i + 1)) src) ++ drop m old) e)
+
+pub encoding-write_text-returns {𝓁} : needs.encoding-write_text-returns-goal {𝓁}
+encoding-write_text-returns generics known =
+    let a = generics.E-Encoding.alpha in
+    let src = known.args.src.now in
+    let old = known.args.dst.old in
+    let full = known.full.result in
+    let inv = known.blocks.invariant in
+    let len-is : known.len.result ≡ length src = known.len.ensures.value in
+    let all : known.blocks.i ≡ full = omega (inv.0, known.blocks-test.is) in
+    let rest = drop (3 * full) src in
+    let rem-is : known.rem.result ≡ length rest =
+      rw (known.rem.is, known.len-2.ensures.value, length-drop (3 * full) src) refl in
+    let short : length rest < 3 = rw (← rem-is) (omega (known.rem.is, known.full.is, len-is, known.len-2.ensures.value)) in
+    let fits : 3 * full ≤ length src = omega (known.full.is, len-is) in
+    let done = encode a (take (3 * full) src) in
+    let size : length done ≡ 4 * full = encode-take-groups a src full fits in
+    let now-is : known.blocks.dst ≡ done ++ drop (4 * full) old =
+      inv.1 ∙ ap (λ m. encode a (take (3 * m) src) ++ drop (4 * m) old) all in
+    let n = known.args.elen - 4 * full in
+    let lens = encoded-rest a.padded (length src) in
+    let elen-is : known.args.elen ≡ encoded_len a.padded (length src) = known.requires.0 in
+    let full-is : full ≡ length src / 3 = known.full.is ∙ ap (λ m. m / 3) len-is in
+    let n-is : n ≡ encoded_len a.padded (length rest) =
+      ap (λ e. e - 4 * full) elen-is
+      ∙ ap (λ f. encoded_len a.padded (length src) - 4 * f) full-is
+      ∙ lens.1
+      ∙ ap (λ m. encoded_len a.padded m) (sym (length-drop (3 * full) src ∙ ap (λ f. length src - 3 * f) full-is)) in
+    let ends : 4 * full + n ≡ known.args.elen = rw (elen-is, full-is) (omega (lens.0)) in
+    let written : known.borrow-put-2.new ≡ done ++ take n known.if-padded.last ++ drop (4 * full + n) old =
+      fill done (take n known.if-padded.last) old known.blocks.dst known.borrow-put-2.new (4 * full) n size now-is
+        known.put-2.ensures.value in
+    let q = known.encode_3bytes-quad-2.result in
+    let b0 : known.if-rem-gt0.b0 ≡ get_or rest 0 0 =
+      elim known.if-rem-gt0.branch [
+        | inl way ↦ way.b0-is ∙ sym (rest-at src (3 * full) 0 way.element-src.value (let z : 3 * full + 0 ≡ 3 * full = omega in rw z way.element-src.is))
+        | inr way ↦ way.b0-is ∙ sym (rest-none src (3 * full) 0 (omega (way.if-rem-gt0.is, rem-is, length-drop (3 * full) src)))
+      ] in
+    let b1 : known.if-rem-gt1.b1 ≡ get_or rest 1 0 =
+      elim known.if-rem-gt1.branch [
+        | inl way ↦ way.b1-is ∙ sym (rest-at src (3 * full) 1 way.element-src.value way.element-src.is)
+        | inr way ↦ way.b1-is ∙ sym (rest-none src (3 * full) 1 (omega (way.if-rem-gt1.is, rem-is, length-drop (3 * full) src)))
+      ] in
+    let q-is : q ≡ quad a (get_or rest 0 0) (get_or rest 1 0) 0 = rw (← b0, ← b1) known.encode_3bytes-quad-2.ensures.value in
+    let padded-is : known.is_padded-padded.result ≡ a.padded = known.is_padded-padded.ensures.value in
+    let last-is : known.if-padded.last ≡ last_group a.padded (length rest) q =
+      elim known.if-padded.branch [
+        | inl way ↦
+            let p : a.padded ≡ true = sym padded-is ∙ way.if-padded.is in
+            let c2 : way.if-rem-eq1.c2 ≡ cond (eqb (length rest) 1) 61 (get_or q 2 0) =
+              elim way.if-rem-eq1.branch [
+                | inl inner ↦
+                    let r1 : eqb (length rest) 1 ≡ true = grind (inner.if-rem-eq1.is, rem-is) in
+                    rw r1 inner.c2-is
+                | inr inner ↦
+                    let r1 : eqb (length rest) 1 ≡ false = grind (inner.if-rem-eq1.is, rem-is) in
+                    rw r1 (inner.c2-is ∙ sym (got q 2 inner.element-quad.value inner.element-quad.is))
+              ] in
+            rw (way.last-is, p, got q 0 way.element-quad.value way.element-quad.is,
+                got q 1 way.element-quad-2.value way.element-quad-2.is, c2)
+              refl
+        | inr way ↦
+            let p : a.padded ≡ false = sym padded-is ∙ way.if-padded.is in
+            rw (way.last-is, p) refl
+      ] in
+    let tail : take n known.if-padded.last ≡ encode a rest =
+      rw (last-is, n-is, q-is) (last-text a rest short) in
+    let whole : done ++ encode a rest ≡ encode a src =
+      sym (encode-append a (take (3 * full) src) rest (omega (length-take_of_le (3 * full) src fits)))
+      ∙ ap (encode a) (take-append-drop (3 * full) src) in
+    known.end-dst
+    ∙ written
+    ∙ ap (λ it. done ++ it ++ drop (4 * full + n) old) tail
+    ∙ ap (λ it. it ++ drop (4 * full + n) old) whole
+    ∙ ap (λ m. encode a src ++ drop m old) ends
+
+-- ---- The text as a `&str`
+
+pub encoding-Encoding-encode-from_utf8_unchecked-requires {𝓁} : needs.encoding-Encoding-encode-from_utf8_unchecked-requires-goal {𝓁}
+encoding-Encoding-encode-from_utf8_unchecked-requires generics known =
+    let a = generics.Self-Encoding.alpha in
+    let w = elen-found a known.is_padded-padded.result known.len.result known.in-Some.field-0 known.args.src.now
+      known.encoded_len_inner.result known.is_padded-padded.ensures.value known.len.ensures.value known.in-Some.is
+      known.encoded_len_inner.ensures.value in
+    encode-utf8 a known.args.src.now known.split_at.result.0.now
+      (each_byte known.args.src.now known.ranges.src-items)
+      (known.split_at.ensures.front
+       ∙ front-text a known.args.src.now known.borrow-write_text.new known.args.dst.old known.in-Some.field-0 w.0
+           known.write_text.ensures.value)
+
+pub encoding-Encoding-encode-returns {𝓁} : needs.encoding-Encoding-encode-returns-goal {𝓁}
+encoding-Encoding-encode-returns generics known =
+    let a = generics.Self-Encoding.alpha in
+    let w = elen-found a known.is_padded-padded.result known.len.result known.in-Some.field-0 known.args.src.now
+      known.encoded_len_inner.result known.is_padded-padded.ensures.value known.len.ensures.value known.in-Some.is
+      known.encoded_len_inner.ensures.value in
+    let fit : leb (encoded_len a.padded (length known.args.src.now)) (length known.args.dst.old) ≡ true =
+      grind (known.if-elen-len.is, w.0, known.len-2.ensures.value) in
+    rw (w.1, fit)
+      (known.from_utf8_unchecked.ensures.value ∙ known.split_at.ensures.front
+       ∙ front-text a known.args.src.now known.borrow-write_text.new known.args.dst.old known.in-Some.field-0 w.0
+           known.write_text.ensures.value,
+       known.end-dst ∙ known.write_text.ensures.value ∙ ap (λ m. encode a known.args.src.now ++ drop m known.args.dst.old) w.0)
+
+pub encoding-Encoding-encode_string-from_utf8_unchecked-requires {𝓁}
+    : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → needs.encoding-Encoding-encode_string-from_utf8_unchecked-requires-goal {𝓁}
+encoding-Encoding-encode_string-from_utf8_unchecked-requires generics known =
+    let a = generics.Self-Encoding.alpha in
+    let w = elen-found a known.is_padded.result known.len.result known.in-Some.field-0 known.args.input.now
+      known.encoded_len_inner.result known.is_padded.ensures.value known.len.ensures.value known.in-Some.is
+      known.encoded_len_inner.ensures.value in
+    let size : length known.as_mut_slice.result.old ≡ known.in-Some.field-0 =
+      ap length known.as_mut_slice.ensures.before ∙ known.vec!from_zero-dst.ensures.len in
+    let text : known.borrow-as_mut_slice.new ≡ encode a known.args.input.now =
+      known.as_mut_slice.ensures.after ∙ known.end-value ∙ known.write_text.ensures.value
+      ∙ ap (λ it. encode a known.args.input.now ++ it)
+          (drop_of_length-le known.as_mut_slice.result.old {i = known.in-Some.field-0} (omega size))
+      ∙ append-nil (encode a known.args.input.now) in
+    encode-utf8 a known.args.input.now known.borrow-as_mut_slice.new
+      (each_byte known.args.input.now known.ranges.input-items) text
+
+pub encoding-Encoding-encode_string-returns {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → needs.encoding-Encoding-encode_string-returns-goal {𝓁}
+encoding-Encoding-encode_string-returns generics known =
+    let a = generics.Self-Encoding.alpha in
+    let w = elen-found a known.is_padded.result known.len.result known.in-Some.field-0 known.args.input.now
+      known.encoded_len_inner.result known.is_padded.ensures.value known.len.ensures.value known.in-Some.is
+      known.encoded_len_inner.ensures.value in
+    let size : length known.as_mut_slice.result.old ≡ known.in-Some.field-0 =
+      ap length known.as_mut_slice.ensures.before ∙ known.vec!from_zero-dst.ensures.len in
+    let text : known.borrow-as_mut_slice.new ≡ encode a known.args.input.now =
+      known.as_mut_slice.ensures.after ∙ known.end-value ∙ known.write_text.ensures.value
+      ∙ ap (λ it. encode a known.args.input.now ++ it)
+          (drop_of_length-le known.as_mut_slice.result.old {i = known.in-Some.field-0} (omega size))
+      ∙ append-nil (encode a known.args.input.now) in
+    known.from_utf8_unchecked.ensures.value ∙ text
+
+-- ---- Decoding
+
+pub encoding-unpadded-returns {𝓁} : needs.encoding-unpadded-returns-goal {𝓁}
+encoding-unpadded-returns generics known =
+    let a = generics.E-Encoding.alpha in
+    let text = known.args.src.now in
+    let n = known.len-n.ensures.value in
+    let pad : a.padded ≡ true = sym known.is_padded.ensures.value ∙ known.if-not-is_padded.is in
+    let f0 : get_elem? text (length text - 2) ≡ some known.element-src.value = rw (← n) known.element-src.is in
+    let f1 : get_elem? text (length text - 1) ≡ some known.element-src-2.value = rw (← n) known.element-src-2.is in
+    let count : known.count.result ≡ is_pad known.element-src.value + is_pad known.element-src-2.value =
+      known.count.is ∙ rw (known.is_pad-p0.ensures.value, known.is_pad-p1.ensures.value) refl in
+    let way : ((known.count.result ≡ 1) × (known.if-count-eq1.err ≡ bit_xor (is_pad known.element-src-2.value) 1))
+              ⊎ (¬ (known.count.result ≡ 1) × (known.if-count-eq1.err ≡ 0)) =
+      elim known.if-count-eq1.branch [
+        | inl w ↦ inl (w.if-count-eq1.is, w.err-is ∙ w.err.is ∙ ap (λ p. bit_xor p 1) known.is_pad-p1.ensures.value)
+        | inr w ↦ inr (w.if-count-eq1.is, w.err-is)
+      ] in
+    let found = unpadded-at a text known.element-src.value known.element-src-2.value known.count.result
+      known.if-count-eq1.err pad (rw (← n) known.if-n-lt2.is) f0 f1 count way in
+    (rw n found.0, found.1)
+
+pub encoding-decode_rest-returns {𝓁} : needs.encoding-decode_rest-returns-goal {𝓁}
+encoding-decode_rest-returns generics known =
+    let a = generics.E-Encoding.alpha in
+    let src = known.args.src.now in
+    let at = known.args.at in
+    let rem = known.args.rem in
+    let c0 : known.if-rem-gt0.c0 ≡ cond (ltb 0 rem) (get_or src at 0) 65 =
+      elim known.if-rem-gt0.branch [
+        | inl w ↦ chosen-yes (ltb 0 rem) _ _ 65 (grind w.if-rem-gt0.is) (w.c0-is ∙ sym (got src at _ w.element-src.is))
+        | inr w ↦ chosen-no (ltb 0 rem) _ _ 65 (grind w.if-rem-gt0.is) w.c0-is
+      ] in
+    let c1 : known.if-rem-gt1.c1 ≡ cond (ltb 1 rem) (get_or src (at + 1) 0) 65 =
+      elim known.if-rem-gt1.branch [
+        | inl w ↦ chosen-yes (ltb 1 rem) _ _ 65 (grind w.if-rem-gt1.is) (w.c1-is ∙ sym (got src (at + 1) _ w.element-src.is))
+        | inr w ↦ chosen-no (ltb 1 rem) _ _ 65 (grind w.if-rem-gt1.is) w.c1-is
+      ] in
+    let c2 : known.if-rem-gt2.c2 ≡ cond (ltb 2 rem) (get_or src (at + 2) 0) 65 =
+      elim known.if-rem-gt2.branch [
+        | inl w ↦ chosen-yes (ltb 2 rem) _ _ 65 (grind w.if-rem-gt2.is) (w.c2-is ∙ sym (got src (at + 2) _ w.element-src.is))
+        | inr w ↦ chosen-no (ltb 2 rem) _ _ 65 (grind w.if-rem-gt2.is) w.c2-is
+      ] in
+    let short : known.if-rem-eq1.short ≡ cond (eqb rem 1) 1 0 =
+      elim known.if-rem-eq1.branch [
+        | inl w ↦ chosen-yes (eqb rem 1) _ 1 0 (grind w.if-rem-eq1.is) w.short-is
+        | inr w ↦ chosen-no (eqb rem 1) _ 1 0 (grind w.if-rem-eq1.is) w.short-is
+      ] in
+    let parts = rest-chars a src at rem _ _ _ known.requires.0 known.requires.1 c0 c1 c2 in
+    let e = known.decode_3bytes-bytes.ensures.value in
+    (rw (e.0, short, parts.0) (or-flag _ _),
+     λ zero.
+       let e0 : known.decode_3bytes-bytes.result.1 ≡ 0 = ((bit_or-eq-zero_iff _ _).0 zero).0 in
+       rw (e.1 e0) parts.1)
+
+pub encoding-last_block_matches-chars-preserved {𝓁} : needs.encoding-last_block_matches-chars-preserved-goal {𝓁}
+encoding-last_block_matches-chars-preserved generics known =
+    let was = known.chars.invariant in
+    (omega (was.0, known.chars-test.is, known.t.is), was.1, was.2,
+     rw (known.acc.is, known.t.is)
+       (compare-step known.borrow-encode.new known.args.encoded.now known.enc_start.result known.chars.t
+          known.if-n-tail.m known.chars.acc known.element-buf.value known.element-encoded.value known.chars-test.is
+          was.1 was.2 known.element-buf.is known.element-encoded.is was.3))
+
+pub encoding-decode_into-blocks-preserved {𝓁} : needs.encoding-decode_into-blocks-preserved-goal {𝓁}
+encoding-decode_into-blocks-preserved generics known =
+    let a = generics.E-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let d3 = known.decode_3bytes-bytes in
+    let step =
+      block-step a known.args.src.now known.blocks.dst known.borrow-put.new known.args.dst.old d3.result.0
+        (not a.padded || pad_ok known.args.src.now) known.blocks.i
+        known.element-src.value known.element-src-2.value known.element-src-3.value known.element-src-4.value
+        known.element-bytes.value known.element-bytes-2.value known.element-bytes-3.value d3.result.1
+        known.blocks.err known.err.result
+        (omega (known.blocks-test.is, was.1, was.3, was.4, was.5))
+        known.element-src.is known.element-src-2.is known.element-src-3.is known.element-src-4.is
+        d3.ensures.value.0 d3.ensures.value.1 d3.range-field-0-length
+        known.element-bytes.is known.element-bytes-2.is known.element-bytes-3.is
+        known.put.ensures.value known.err.is was.6 was.7 was.8 in
+    rw known.i.is
+      (omega (known.blocks-test.is), was.1, was.2, was.3, was.4, step.0 ∙ was.5, step.1, step.2, step.3)
+
+pub encoding-Encoding-decode_in_place-blocks-preserved {𝓁} : needs.encoding-Encoding-decode_in_place-blocks-preserved-goal {𝓁}
+encoding-Encoding-decode_in_place-blocks-preserved generics known =
+    let a = generics.Self-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let d3 = known.decode_3bytes-bytes in
+    let text = known.args.buf.old in
+    let cur = known.blocks.buf in
+    let i = known.blocks.i in
+    let step =
+      block-step a text cur known.borrow-put.new text d3.result.0
+        (not a.padded || pad_ok text) i
+        known.element-buf.value known.element-buf-2.value known.element-buf-3.value known.element-buf-4.value
+        known.element-bytes.value known.element-bytes-2.value known.element-bytes-3.value d3.result.1
+        known.blocks.err known.err.result
+        (omega (known.blocks-test.is, was.1, was.2, was.3, was.4, length-unpad a text))
+        (same-at cur text (3 * i) (4 * i) _ was.5 omega known.element-buf.is)
+        (same-at cur text (3 * i) (4 * i + 1) _ was.5 omega known.element-buf-2.is)
+        (same-at cur text (3 * i) (4 * i + 2) _ was.5 omega known.element-buf-3.is)
+        (same-at cur text (3 * i) (4 * i + 3) _ was.5 omega known.element-buf-4.is)
+        d3.ensures.value.0 d3.ensures.value.1 d3.range-field-0-length
+        known.element-bytes.is known.element-bytes-2.is known.element-bytes-3.is
+        known.put.ensures.value known.err.is was.5 was.6 was.7 in
+    rw known.i.is
+      (omega (known.blocks-test.is), was.1, was.2, was.3, step.0 ∙ was.4, step.1, step.2, step.3)
+
+pub encoding-decode_into-returns-then-err-ne0 {𝓁} : needs.encoding-decode_into-returns-then-err-ne0-goal {𝓁}
+encoding-decode_into-returns-then-err-ne0 generics known =
+    let a = generics.E-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let first : (a.padded && not (eqb (length known.args.src.now % 4) 0)) ≡ false =
+      first-ok a.padded (length known.args.src.now)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      ends a known.args.src.now known.blocks.dst known.borrow-put-2.new known.args.dst.old
+        known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result known.blocks.i
+        known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        known.element-last.value known.element-last-2.value known.element-last-3.value
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        (omega (known.if-dlen-len.is, known.len-2.ensures.value))
+        was.0 known.blocks-test.is known.blocks.dst-keeps_length was.6 was.7 was.8
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1
+        known.decode_rest-last.range-field-0-length
+        known.element-last.is known.element-last-2.is known.element-last-3.is
+        known.put-2.ensures.value known.err.is in
+    let bad : groups_ok a known.args.src.now ≡ false = false-of _ (λ t. known.if-err-ne0.is (r.4.1 t)) in
+    rw (r.0, bad) refl
+
+pub encoding-decode_into-returns-then-err-ne0-clause-kept {𝓁} : needs.encoding-decode_into-returns-then-err-ne0-clause-kept-goal {𝓁}
+encoding-decode_into-returns-then-err-ne0-clause-kept generics known =
+    let a = generics.E-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let first : (a.padded && not (eqb (length known.args.src.now % 4) 0)) ≡ false =
+      first-ok a.padded (length known.args.src.now)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      ends a known.args.src.now known.blocks.dst known.borrow-put-2.new known.args.dst.old
+        known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result known.blocks.i
+        known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        known.element-last.value known.element-last-2.value known.element-last-3.value
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        (omega (known.if-dlen-len.is, known.len-2.ensures.value))
+        was.0 known.blocks-test.is known.blocks.dst-keeps_length was.6 was.7 was.8
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1
+        known.decode_rest-last.range-field-0-length
+        known.element-last.is known.element-last-2.is known.element-last-3.is
+        known.put-2.ensures.value known.err.is in
+    rw (known.end-dst, r.1) (r.2, r.3)
+
+pub encoding-decode_into-returns-clause-kept {𝓁} : needs.encoding-decode_into-returns-clause-kept-goal {𝓁}
+encoding-decode_into-returns-clause-kept generics known =
+    let a = generics.E-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let first : (a.padded && not (eqb (length known.args.src.now % 4) 0)) ≡ false =
+      first-ok a.padded (length known.args.src.now)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      ends a known.args.src.now known.blocks.dst known.borrow-put-2.new known.args.dst.old
+        known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result known.blocks.i
+        known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        known.element-last.value known.element-last-2.value known.element-last-3.value
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        (omega (known.if-dlen-len.is, known.len-2.ensures.value))
+        was.0 known.blocks-test.is known.blocks.dst-keeps_length was.6 was.7 was.8
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1
+        known.decode_rest-last.range-field-0-length
+        known.element-last.is known.element-last-2.is known.element-last-3.is
+        known.put-2.ensures.value known.err.is in
+    rw (known.end-dst, r.1) (r.2, r.3)
+
+pub encoding-decode_into-returns {𝓁} : needs.encoding-decode_into-returns-goal {𝓁}
+encoding-decode_into-returns generics known =
+    let a = generics.E-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let first : (a.padded && not (eqb (length known.args.src.now % 4) 0)) ≡ false =
+      first-ok a.padded (length known.args.src.now)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      ends a known.args.src.now known.blocks.dst known.borrow-put-2.new known.args.dst.old
+        known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result known.blocks.i
+        known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        known.element-last.value known.element-last-2.value known.element-last-3.value
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        (omega (known.if-dlen-len.is, known.len-2.ensures.value))
+        was.0 known.blocks-test.is known.blocks.dst-keeps_length was.6 was.7 was.8
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1
+        known.decode_rest-last.range-field-0-length
+        known.element-last.is known.element-last-2.is known.element-last-3.is
+        known.put-2.ensures.value known.err.is in
+    let src = known.args.src.now in
+    let good : groups_ok a src ≡ true = r.4.0 known.if-err-ne0.is in
+    let fin = r.5 known.if-err-ne0.is in
+    let out : known.split_at-out.result.0.now ≡ raw a (unpad a src) = known.split_at-out.ensures.front ∙ fin.1 in
+    elim known.if-last_block_matches.branch [
+      | inl w ↦
+          let lm : last_matches a src (raw a (unpad a src)) ≡ true =
+            ap (last_matches a src) (sym out) ∙ sym known.last_block_matches.ensures.value ∙ w.if-last_block_matches.is in
+          rw (r.0, good, lm, w.value-is, known.end-dst)
+            (out, fin.0 ∙ ap (λ m. raw a (unpad a src) ++ drop m known.args.dst.old) (sym fin.2))
+      | inr w ↦
+          let lm : last_matches a src (raw a (unpad a src)) ≡ false =
+            ap (last_matches a src) (sym out) ∙ sym known.last_block_matches.ensures.value ∙ w.if-last_block_matches.is in
+          rw (r.0, good, lm, w.value-is) refl
+    ]
+
+pub encoding-Encoding-decode_in_place-returns-then-err-ne0 {𝓁} : needs.encoding-Encoding-decode_in_place-returns-then-err-ne0-goal {𝓁}
+encoding-Encoding-decode_in_place-returns-then-err-ne0 generics known =
+    let a = generics.Self-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let S = known.args.buf.old in
+    let first : (a.padded && not (eqb (length S % 4) 0)) ≡ false =
+      first-ok a.padded (length S)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      lax-ends a S known.blocks.buf known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result
+        known.blocks.i known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        was.0 known.blocks-test.is known.blocks.buf-keeps_length was.5 was.6 was.7
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1 known.err.is in
+    let bad : groups_ok a S ≡ false = false-of _ (λ t. known.if-err-ne0.is (r.1.1 t)) in
+    rw (r.0, bad) refl
+
+pub encoding-Encoding-decode_in_place-returns-then-err-ne0-clause-kept {𝓁}
+    : needs.encoding-Encoding-decode_in_place-returns-then-err-ne0-clause-kept-goal {𝓁}
+encoding-Encoding-decode_in_place-returns-then-err-ne0-clause-kept generics known =
+    let a = generics.Self-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let S = known.args.buf.old in
+    let first : (a.padded && not (eqb (length S % 4) 0)) ≡ false =
+      first-ok a.padded (length S)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      lax-ends a S known.blocks.buf known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result
+        known.blocks.i known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        was.0 known.blocks-test.is known.blocks.buf-keeps_length was.5 was.6 was.7
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1 known.err.is in
+    let gone = r.2 known.if-err-ne0.is in
+    rw (known.end-buf, gone.0) (known.blocks.buf-keeps_length, gone.1)
+
+pub encoding-Encoding-decode_in_place-returns-clause-kept {𝓁} : needs.encoding-Encoding-decode_in_place-returns-clause-kept-goal {𝓁}
+encoding-Encoding-decode_in_place-returns-clause-kept generics known =
+    let a = generics.Self-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let S = known.args.buf.old in
+    let first : (a.padded && not (eqb (length S % 4) 0)) ≡ false =
+      first-ok a.padded (length S)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      lax-ends a S known.blocks.buf known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result
+        known.blocks.i known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        was.0 known.blocks-test.is known.blocks.buf-keeps_length was.5 was.6 was.7
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1 known.err.is in
+    let ok = r.3 known.if-err-ne0.is known.borrow-put-2.new known.element-last.value known.element-last-2.value
+      known.element-last-3.value known.decode_rest-last.range-field-0-length known.element-last.is known.element-last-2.is
+      known.element-last-3.is known.put-2.ensures.value in
+    rw (known.end-buf, ok.0) (ok.1, ok.2)
+
+pub encoding-Encoding-decode_in_place-returns {𝓁} : needs.encoding-Encoding-decode_in_place-returns-goal {𝓁}
+encoding-Encoding-decode_in_place-returns generics known =
+    let a = generics.Self-Encoding.alpha in
+    let was = known.blocks.invariant in
+    let S = known.args.buf.old in
+    let first : (a.padded && not (eqb (length S % 4) 0)) ≡ false =
+      first-ok a.padded (length S)
+        (elim known.not-then-is_padded.branch [
+          | inl w ↦ inl (sym known.is_padded.ensures.value ∙ w.if-is_padded.is)
+          | inr w ↦ inr (rw (← w.len.ensures.value) w.if-len-ne0.is)
+        ]) in
+    let r =
+      lax-ends a S known.blocks.buf known.decode_rest-last.result.0 known.unpadded-len.result.0 known.full.result
+        known.blocks.i known.decoded_len-dlen.result known.blocks.err known.decode_rest-last.result.1 known.err.result
+        first known.unpadded-len.ensures.value.0 known.full.is known.decoded_len-dlen.ensures.value
+        was.0 known.blocks-test.is known.blocks.buf-keeps_length was.5 was.6 was.7
+        known.decode_rest-last.ensures.value.0 known.decode_rest-last.ensures.value.1 known.err.is in
+    let ok = r.3 known.if-err-ne0.is known.borrow-put-2.new known.element-last.value known.element-last-2.value
+      known.element-last-3.value known.decode_rest-last.range-field-0-length known.element-last.is known.element-last-2.is
+      known.element-last-3.is known.put-2.ensures.value in
+    let good : groups_ok a S ≡ true = r.1.0 known.if-err-ne0.is in
+    rw (r.0, good, known.end-buf)
+      (known.split_at.ensures.front ∙ ok.4, ok.3 ∙ ap (λ m. raw a (unpad a S) ++ drop m S) (sym ok.5))
+
+pub encoding-Encoding-decode_vec-returns {𝓁} : needs.encoding-Encoding-decode_vec-returns-goal {𝓁}
+encoding-Encoding-decode_vec-returns generics known =
+    let room : length known.as_mut_slice.result.old ≡ decoded_len (length known.args.input.now) =
+      ap length known.as_mut_slice.ensures.before ∙ known.vec!from_zero-output.ensures.len
+      ∙ known.vec!decoded_len.ensures.value ∙ ap decoded_len known.vec!len.ensures.value in
+    go (specs.decode generics.Self-Encoding.alpha (decoded_len (length known.args.input.now)) known.args.input.now)
+      (rw (← room, ← known.as_bytes.ensures.same) known.decode_into.ensures.value)
+  where
+    go : (d : Result (List ℕ) Error)
+        → elim d [
+            | Ok bytes ↦ (elim known.decode_into.result [ | Ok out ↦ out.now ≡ bytes | Err _ ↦ ⊥ ])
+                × (known.borrow.new ≡ bytes ++ drop (length bytes) known.as_mut_slice.result.old)
+            | Err error ↦ known.decode_into.result ≡ Err error
+          ]
+        → elim d [ | Ok bytes ↦ known.if-len-len.value ≡ Ok bytes | Err error ↦ known.if-len-len.value ≡ Err error ]
+    go (Ok bytes) h =
+        let got-out : known.in-Ok.field-0.now ≡ bytes = rw known.in-Ok.is at h.0 in
+        let whole : known.borrow-as_mut_slice.new ≡ bytes ++ drop (length bytes) known.as_mut_slice.result.old =
+          known.as_mut_slice.ensures.after ∙ known.end-value ∙ h.1 in
+        let n : known.len-len.result ≡ length bytes = known.len-len.ensures.value ∙ ap length got-out in
+        elim known.if-len-len.branch [
+          | inl way ↦
+              rw way.value-is
+                (ap Ok (way.truncate.ensures.keeps ∙ ap (λ m. take m known.borrow-as_mut_slice.new) n
+                   ∙ ap (take (length bytes)) whole ∙ take_left bytes (drop (length bytes) known.as_mut_slice.result.old)))
+          | inr way ↦
+              absurd (omega (way.if-len-len.is, n, known.len.ensures.value, ap length whole,
+                             length-append bytes (drop (length bytes) known.as_mut_slice.result.old)))
+        ]
+    go (Err error) h = absurd (cc only (h, known.in-Ok.is))
+
+-- ---- Encoder
+
+pub encoder-put_group-returns {𝓁} : needs.encoder-put_group-returns-goal {𝓁}
+encoder-put_group-returns known =
+    let a = known.args in
+    let o = a.dst.old in
+    let C = specs.cursor (length o) (take a.pos o) a.wrapped a.width a.ending a.left in
+    let g = take a.n a.group in
+    let lg : length g ≡ a.n = length-take_of_le a.n a.group (omega (known.ranges.group-length, known.requires.0)) in
+    let lt : length (take a.pos o) ≡ a.pos = length-take_of_le a.pos o known.requires.1 in
+    elim known.after-if-not-wrapped.branch [
+      | inl w ↦
+          let fits : a.pos + a.n ≤ length o = omega (w.if-len-n.is, w.len.ensures.value, known.requires.1) in
+          let fits' : length (take a.pos o) + length g ≤ length o = omega (lt, lg, fits) in
+          let put = w.put.ensures.value in
+          elim w.if-wrapped.branch [
+            | inl v ↦
+                let nl : a.n ≤ a.left = elim w.after-if-not-wrapped-2.branch [
+                  | inl u ↦ absurd (cc only (u.if-not-wrapped.is, v.if-wrapped.is))
+                  | inr u ↦ u.if-n-left.is
+                ] in
+                rw (out-fits C g v.if-wrapped.is (omega (lg, nl)) fits', lg, w.value-is, v.l-is, v.l.is,
+                    known.end-dst, w.dst-is, put)
+                  (refl, refl)
+            | inr v ↦
+                rw (out-plain C g v.if-wrapped.is fits', lg, w.value-is, v.l-is, known.end-dst, w.dst-is, put)
+                  (refl, refl)
+          ]
+      | inr w ↦
+          let E = specs.ending_bytes a.ending in
+          let el = w.len-el.result in
+          let le : el ≡ length E = w.len-el.ensures.value in
+          let wt = w.if-not-wrapped.is in
+          let ln : a.left < a.n = w.if-n-left.is in
+          let room : a.n + el < length o - a.pos = rw (← w.len-else-n-left.ensures.value) w.if-len-n-else-n-left.is in
+          let fits' : length (take a.pos o) + length g + length E < length o = omega (lt, lg, le, room) in
+          let A = take a.left a.group in
+          let R = take (a.n - a.left) w.shift-rest.result in
+          let la : length A ≡ a.left = length-take_of_le a.left a.group (omega (ln, known.requires.0, known.ranges.group-length)) in
+          let lr : length R ≡ a.n - a.left =
+            length-take_of_le (a.n - a.left) w.shift-rest.result (omega (w.shift-rest.range-length, known.requires.0)) in
+          let ga : take a.left g ≡ A = take-take a.left a.n a.group ∙ ap (λ k. take k a.group) (min-eq_left (omega ln)) in
+          let gr : drop a.left g ≡ R =
+            drop-take a.left a.n a.group
+            ∙ sym (ap (take (a.n - a.left)) w.shift-rest.ensures.value)
+            ∙ take-take (a.n - a.left) (4 - a.left) w.shift-rest.result
+            ∙ ap (λ k. take k w.shift-rest.result) (min-eq_left (omega known.requires.0)) in
+          let e4 : take el w.ending_group-e.result ≡ E = rw le w.ending_group-e.ensures.value in
+          let d1 = w.put-else-n-left.ensures.value in
+          let d2 = w.put-else-n-left-2.ensures.value in
+          let d3 = w.put-else-n-left-3.ensures.value in
+          let j1 = paste-join o A E a.pos (a.pos + a.left) (a.pos + a.left + el) (sym (ap (λ k. a.pos + k) la)) (ap (λ k. a.pos + a.left + k) le)
+                     (omega (room, le)) in
+          let s2 : w.borrow-put-else-n-left-2.new ≡ (take a.pos o ++ (A ++ E)) ++ drop (a.pos + a.left + el) o =
+            d2 ∙ rw (d1, e4) j1 in
+          let j2 = paste-join o (A ++ E) R a.pos (a.pos + a.left + el) (a.pos + a.left + el + (a.n - a.left))
+                     (omega (length-append A E, la, le)) (ap (λ k. a.pos + a.left + el + k) (sym lr)) (omega (room, ln)) in
+          let s3 : w.borrow-put-else-n-left-3.new ≡ (take a.pos o ++ ((A ++ E) ++ R)) ++ drop (a.pos + a.left + el + (a.n - a.left)) o =
+            d3 ∙ rw s2 j2 in
+          let lp : length ((A ++ E) ++ R) ≡ a.n + el = omega (length-append (A ++ E) R, length-append A E, la, le, lr, ln) in
+          let assoc : a.pos + (a.n + el) ≡ a.pos + a.n + el = omega in
+          rw (out-cross C g wt (omega (lg, ln)) fits', ga, gr, lg, lp, assoc, w.value-is, known.end-dst, w.dst-is, s3)
+            (refl, ap (λ k. (take a.pos o ++ ((A ++ E) ++ R)) ++ drop k o) (omega ln))
+    ]
+
+pub encoder-push-returns {𝓁} : needs.encoder-push-returns-goal {𝓁}
+encoder-push-returns generics known =
+    let A = known.args in
+    let inv = known.bytes.invariant in
+    let n : known.bytes.i ≡ length A.input.now = omega (inv.0, known.bytes-test.is, known.len.ensures.value) in
+    let all : take known.bytes.i A.input.now ≡ A.input.now =
+      ap (λ k. take k A.input.now) n ∙ take_of_length-le A.input.now (omega) in
+    rw (known.end-dst, ← all)
+      (inv.5, inv.7, (omega (inv.4, inv.5), inv.1, inv.8, inv.3, inv.9))
+
+pub encoder-push-bytes-preserved {𝓁} : needs.encoder-push-bytes-preserved-goal {𝓁}
+encoder-push-bytes-preserved generics known =
+    let a = generics.E-Encoding.alpha in
+    let A = known.args in
+    let inv = known.bytes.invariant in
+    let H = take A.have A.block in
+    let i = known.bytes.i in
+    let B = H ++ take i A.input.now in
+    let x = known.element-input.value in
+    let c = known.bytes.count in
+    let bytes = known.bytes.bytes in
+    let next : take (i + 1) A.input.now ≡ take i A.input.now ++ [ x ] = take_next A.input.now i known.element-input.is in
+    let grown : H ++ take known.i.result A.input.now ≡ B ++ [ x ] =
+      ap (λ n. H ++ take n A.input.now) known.i.is ∙ ap (λ z. H ++ z) next ∙ sym (append_assoc H (take i A.input.now) [ x ]) in
+    let lc : length (drop (whole B) B) ≡ c = sym (ap length inv.3) ∙ length-take_of_le c bytes (omega (inv.1, inv.2)) in
+    let lB : length B - whole B ≡ c = sym (length-drop (whole B) B) ∙ lc in
+    let set-len : length (set bytes c x) ≡ 3 = length-set bytes c x ∙ inv.2 in
+    let tb : take (c + 1) (set bytes c x) ≡ take c bytes ++ [ x ] =
+      take_next (set bytes c x) c (at_set_same bytes c x (omega (inv.1, inv.2)))
+      ∙ ap (λ z. z ++ [ x ]) (take-set-before c c bytes x (omega)) in
+    let more : known.i.result ≤ length A.input.now = omega (known.bytes-test.is, known.len.ensures.value, known.i.is) in
+    elim known.if-count-eq3.branch [
+      | inl w ↦
+          let full : length B - whole B + 1 ≡ 3 = omega (lB, w.if-count-eq3.is, known.count.is) in
+          let st = step-full B x full in
+          let S = set bytes c x in
+          let v2 = w.element-bytes-2.value in
+          let v3 = w.element-bytes-3.value in
+          let v4 = w.element-bytes-4.value in
+          let three : [ v2, v3, v4 ] ≡ S = three-of S v2 v3 v4 set-len w.element-bytes-2.is w.element-bytes-3.is w.element-bytes-4.is in
+          let c3 : c + 1 ≡ 3 = omega (w.if-count-eq3.is, known.count.is) in
+          let tail : drop (whole B) B ++ [ x ] ≡ [ v2, v3, v4 ] =
+            ap (λ z. z ++ [ x ]) (sym inv.3) ∙ sym tb ∙ ap (λ k. take k S) c3 ∙ take_of_length-le S {i = 3} (omega set-len) ∙ sym three in
+          let Q = w.encode_3bytes-quad.result in
+          let lq : length Q ≡ 4 = w.encode_3bytes-quad.range-length in
+          let P = take (whole B) B in
+          let lp3 : length P % 3 ≡ 0 = rw (length-take_of_le (whole B) B (omega)) omega in
+          let text' : encode a (take (whole (B ++ [ x ])) (B ++ [ x ])) ≡ encode a P ++ Q =
+            ap (encode a) (st.1 ∙ ap (λ z. P ++ z) tail) ∙ encode-three a P v2 v3 v4 lp3
+            ∙ ap (λ z. encode a P ++ z) (sym w.encode_3bytes-quad.ensures.value) in
+          let dst0 = known.bytes.dst in
+          let at0 = known.bytes.at in
+          let line0 = known.bytes.line in
+          let f = w.in-Some.field-0 in
+          let Cat = cursor (length A.dst.old) (take at0 dst0) A.wrapped A.width A.ending line0 in
+          let C0 = cursor (length A.dst.old) (take A.pos A.dst.old) A.wrapped A.width A.ending A.left in
+          let gs = group-some (cursor (length dst0) (take at0 dst0) A.wrapped A.width A.ending line0) (take 4 Q) at0 dst0
+                     w.borrow-put_group.new w.put_group.result f w.put_group.ensures.value w.in-Some.is in
+          let q4 : take 4 Q ≡ Q = take_of_length-le Q {i = 4} (omega lq) in
+          let p0 = gs.0 in
+          let go : group_out Cat Q ≡ some (p0, f.1) = rw (← inv.5, ← q4) gs.1 in
+          let chain : put_text C0 (encode a P ++ Q)
+                      ≡ some (cursor (length A.dst.old) (take at0 dst0 ++ p0) A.wrapped A.width A.ending f.1) =
+            put_text-append C0 (encode a P) Q (groups-length a B) ∙ ap (λ o. then_put o Q) inv.9
+            ∙ put_text-group Cat Q lq ∙ ap (after_group Cat) go
+            ∙ cursor-update (length A.dst.old) (take at0 dst0) A.wrapped A.width A.ending line0 p0 f.1 in
+          let nd = gs.3 in
+          let newtext : take f.0 w.borrow-put_group.new ≡ take at0 dst0 ++ p0 =
+            rw (gs.2, nd) (take-new-text dst0 p0 (drop (at0 + length p0) dst0) at0 inv.4) in
+          let bd : (f.0 ≤ length dst0) × (A.wrapped ≡ true → f.1 ≤ A.width) =
+            subst (λ o. elim o [ | some r ↦ (r.0 ≤ length dst0) × (A.wrapped ≡ true → r.1 ≤ A.width) | none ↦ ⊤ ])
+              w.in-Some.is w.put_group.ensures.bounds in
+          rw (w.dst-is, w.at-is, w.line-is, w.count-is, grown, st.2)
+            (more, omega, set-len, refl,
+             omega (bd.0, w.borrow-put_group.length), w.borrow-put_group.length ∙ inv.5, omega (inv.6, gs.2),
+             rw nd (take-front-kept dst0 p0 (drop (at0 + length p0) dst0) A.pos at0 inv.6 inv.4) ∙ inv.7,
+             bd.1,
+             ap (put_text C0) text' ∙ chain
+             ∙ ap (λ t. some (cursor (length A.dst.old) t A.wrapped A.width A.ending f.1)) (sym newtext))
+      | inr w ↦
+          let short : length B - whole B + 1 < 3 = omega (lB, inv.1, w.if-count-eq3.is, known.count.is) in
+          let st = step-short B x short in
+          rw (w.dst-is, w.at-is, w.line-is, w.count-is, known.count.is, grown, st.1, st.2)
+            (more, omega (inv.1, w.if-count-eq3.is, known.count.is), set-len, tb ∙ ap (λ z. z ++ [ x ]) inv.3,
+             inv.4, inv.5, inv.6, inv.7, inv.8, inv.9)
+    ]
+
+pub encoder-push-returns-in-None {𝓁} : needs.encoder-push-returns-in-None-goal {𝓁}
+encoder-push-returns-in-None generics known =
+    let a = generics.E-Encoding.alpha in
+    let A = known.args in
+    let inv = known.bytes.invariant in
+    let H = take A.have A.block in
+    let i = known.bytes.i in
+    let B = H ++ take i A.input.now in
+    let x = known.element-input.value in
+    let c = known.bytes.count in
+    let bytes = known.bytes.bytes in
+    let next : take (i + 1) A.input.now ≡ take i A.input.now ++ [ x ] = take_next A.input.now i known.element-input.is in
+    let B1 = B ++ [ x ] in
+    let R = drop (i + 1) A.input.now in
+    let bf : H ++ A.input.now ≡ B1 ++ R =
+      ap (λ z. H ++ z) (sym (take-append-drop (i + 1) A.input.now))
+      ∙ sym (append_assoc H (take (i + 1) A.input.now) R)
+      ∙ ap (λ z. (H ++ z) ++ R) next
+      ∙ ap (λ z. z ++ R) (sym (append_assoc H (take i A.input.now) [ x ])) in
+    let lc : length (drop (whole B) B) ≡ c = sym (ap length inv.3) ∙ length-take_of_le c bytes (omega (inv.1, inv.2)) in
+    let lB : length B - whole B ≡ c = sym (length-drop (whole B) B) ∙ lc in
+    let set-len : length (set bytes c x) ≡ 3 = length-set bytes c x ∙ inv.2 in
+    let tb : take (c + 1) (set bytes c x) ≡ take c bytes ++ [ x ] =
+      take_next (set bytes c x) c (at_set_same bytes c x (omega (inv.1, inv.2)))
+      ∙ ap (λ z. z ++ [ x ]) (take-set-before c c bytes x (omega)) in
+    let full : length B - whole B + 1 ≡ 3 = omega (lB, known.if-count-eq3.is, known.count.is) in
+    let st = step-full B x full in
+    let S = set bytes c x in
+    let v2 = known.element-bytes-2.value in
+    let v3 = known.element-bytes-3.value in
+    let v4 = known.element-bytes-4.value in
+    let three : [ v2, v3, v4 ] ≡ S =
+      three-of S v2 v3 v4 set-len known.element-bytes-2.is known.element-bytes-3.is known.element-bytes-4.is in
+    let c3 : c + 1 ≡ 3 = omega (known.if-count-eq3.is, known.count.is) in
+    let tail : drop (whole B) B ++ [ x ] ≡ [ v2, v3, v4 ] =
+      ap (λ z. z ++ [ x ]) (sym inv.3) ∙ sym tb ∙ ap (λ k. take k S) c3 ∙ take_of_length-le S {i = 3} (omega set-len)
+      ∙ sym three in
+    let Q = known.encode_3bytes-quad.result in
+    let lq : length Q ≡ 4 = known.encode_3bytes-quad.range-length in
+    let P = take (whole B) B in
+    let lp3 : length P % 3 ≡ 0 = rw (length-take_of_le (whole B) B (omega)) omega in
+    let text' : encode a (take (whole B1) B1) ≡ encode a P ++ Q =
+      ap (encode a) (st.1 ∙ ap (λ z. P ++ z) tail) ∙ encode-three a P v2 v3 v4 lp3
+      ∙ ap (λ z. encode a P ++ z) (sym known.encode_3bytes-quad.ensures.value) in
+    let dst0 = known.bytes.dst in
+    let at0 = known.bytes.at in
+    let line0 = known.bytes.line in
+    let Cat = cursor (length A.dst.old) (take at0 dst0) A.wrapped A.width A.ending line0 in
+    let C0 = cursor (length A.dst.old) (take A.pos A.dst.old) A.wrapped A.width A.ending A.left in
+    let gn = group-none (cursor (length dst0) (take at0 dst0) A.wrapped A.width A.ending line0) (take 4 Q) at0 dst0
+               known.borrow-put_group.new known.put_group.result known.put_group.ensures.value known.in-None.is in
+    let q4 : take 4 Q ≡ Q = take_of_length-le Q {i = 4} (omega lq) in
+    let go : group_out Cat Q ≡ none = rw (← inv.5, ← q4) gn.0 in
+    let none1 : put_text C0 (encode a (take (whole B1) B1)) ≡ none =
+      ap (put_text C0) text' ∙ put_text-append C0 (encode a P) Q (groups-length a B) ∙ ap (λ o. then_put o Q) inv.9
+      ∙ put_text-group Cat Q lq ∙ ap (after_group Cat) go in
+    let g = grow a B1 R in
+    let tf : encode a (take (whole (H ++ A.input.now)) (H ++ A.input.now)) ≡ encode a (take (whole B1) B1) ++ encode a g.0 =
+      ap (λ L. encode a (take (whole L) L)) bf ∙ g.1 in
+    let final : put_text C0 (encode a (take (whole (H ++ A.input.now)) (H ++ A.input.now))) ≡ none =
+      ap (put_text C0) tf ∙ put_text-append C0 (encode a (take (whole B1) B1)) (encode a g.0) (groups-length a B1)
+      ∙ ap (λ o. then_put o (encode a g.0)) none1 in
+    rw (known.end-dst, gn.1) (inv.5, inv.7, final)
+
+pub encoder-impl-Encoder-o-E-encode-invariant_of-self {𝓁} : needs.encoder-impl-Encoder-o-E-encode-invariant_of-self-goal {𝓁}
+encoder-impl-Encoder-o-E-encode-invariant_of-self generics known =
+    let a = generics.E-Encoding.alpha in
+    let f = known.fields_of-self in
+    let inv = known.invariant_of-self in
+    let pe = known.push.ensures.value in
+    let B = take f.block_len f.block ++ known.args.input.now in
+    let T = encode a (take (whole B) B) in
+    let C0 = cursor (length f.output.old) (take f.position f.output.old) f.wrapped f.width f.ending f.left in
+    let fine : AreBytes (take (whole B) B) =
+      bytes-take (whole B) B
+        (bytes-append (take f.block_len f.block) known.args.input.now
+          (bytes-take f.block_len f.block (each_byte f.block known.ranges-fields_of-self.self-block-items))
+          (each_byte known.args.input.now known.ranges.input-items)) in
+    elim known.match-push.branch [
+      | inl w ↦
+          let got =
+            subst (λ o. elim o [
+                | some q ↦ (q.0 ≤ length f.output.old) × (q.3 < 3) × (f.wrapped ≡ true → q.1 ≤ f.width)
+                    × (take q.3 q.2 ≡ drop (whole B) B)
+                    × (put_text C0 T ≡ some (cursor (length f.output.old) (take q.0 known.borrow.new) f.wrapped f.width f.ending q.1))
+                | none ↦ put_text C0 T ≡ none
+              ]) w.in-Some.is pe.2 in
+          rw (w.self-position-is, w.self-block_len-is, w.self-left-is)
+            (record {
+              inside = omega (got.0, known.borrow-push.length);
+              short = got.1;
+              wide = λ t. ((inv.wide t).0, got.2 t);
+              ascii = rw known.end-value (put_text-ascii C0 T _ got.4 inv.ascii (encode-ascii a _ fine) (ending-ascii f.ending));
+            })
+      | inr w ↦
+          rw (w.self-position-is, w.self-block_len-is, w.self-left-is)
+            (record {
+              inside = omega (inv.inside, known.borrow-push.length);
+              short = inv.short;
+              wide = inv.wide;
+              ascii = rw (known.end-value, pe.1) inv.ascii;
+            })
+    ]
+
+pub encoder-impl-Encoder-o-E-finish_with_remaining-returns {𝓁} : needs.encoder-impl-Encoder-o-E-finish_with_remaining-returns-goal {𝓁}
+encoder-impl-Encoder-o-E-finish_with_remaining-returns generics known =
+    let a = generics.E-Encoding.alpha in
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self in
+    let P = take F.block_len F.block in
+    let J = known.if-block_len-gt0 in
+    let fine : AreBytes P = bytes-take F.block_len F.block (each_byte F.block known.ranges-fields_of-self.self-block-items) in
+    let C0 = cursor (length F.output.old) (take F.position F.output.old) F.wrapped F.width F.ending F.left in
+    let X = known.from_utf8_unchecked.result.now in
+    let S = known.split_at_mut-front in
+    let W = take J.at J.output in
+    let R1 = S.result.1.old in
+    let N = known.borrow-rest.new in
+    let fits : J.at ≤ length J.output =
+      elim J.branch [
+        | inl w ↦
+            let bd : (w.in-Some.field-0.0 ≤ length F.output.old) × (F.wrapped ≡ true → w.in-Some.field-0.1 ≤ F.width) =
+              subst (λ o. elim o [ | some r ↦ (r.0 ≤ length F.output.old) × (F.wrapped ≡ true → r.1 ≤ F.width) | none ↦ ⊤ ])
+                w.in-Some.is w.put_group.ensures.bounds in
+            omega (w.at-is, bd.0, J.output-keeps_length)
+        | inr w ↦ omega (w.at-is, inv.inside, J.output-keeps_length)
+      ] in
+    let x-is : X ≡ W = known.from_utf8_unchecked.ensures.value ∙ S.ensures.front in
+    let lw : length W ≡ J.at = length-take_of_le J.at J.output fits in
+    let lr : length R1 ≡ length F.output.old - length W =
+      ap length S.ensures.rest ∙ length-drop J.at J.output ∙ ap (λ m. m - J.at) J.output-keeps_length
+      ∙ ap (λ k. length F.output.old - k) (sym lw) in
+    let back : F.output.new ≡ W ++ N =
+      known.end-output ∙ S.ensures.writes_back ∙ ap (λ z. z ++ S.result.1.new) (known.end-front ∙ S.ensures.front)
+      ∙ ap (λ z. W ++ z) known.end-rest in
+    let pt : (l : ℕ) × (put_text C0 (encode a P) ≡ some (cursor (length F.output.old) W F.wrapped F.width F.ending l)) =
+      elim J.branch [
+        | inl w ↦
+            let T = take w.if-is_padded.n w.tail_group-last.result in
+            let range : (0 < w.if-is_padded.n) × (w.if-is_padded.n ≤ 4) × (w.if-is_padded.n ≡ encoded_len a.padded F.block_len) =
+              elim w.if-is_padded.branch [
+                | inl v ↦
+                    let p : a.padded ≡ true = sym w.is_padded.ensures.value ∙ v.if-is_padded.is in
+                    rw p (omega (v.n-is), omega (v.n-is), omega (v.n-is, w.if-block_len-gt0.is, inv.short))
+                | inr v ↦
+                    let p : a.padded ≡ false = sym w.is_padded.ensures.value ∙ v.if-is_padded.is in
+                    let cases : (F.block_len ≡ 1) ⊎ (F.block_len ≡ 2) = omega (w.if-block_len-gt0.is, inv.short) in
+                    elim cases [
+                      | inl e ↦ rw (p, e) (omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e))
+                      | inr e ↦ rw (p, e) (omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e))
+                    ]
+              ] in
+            let lenT : length T ≡ w.if-is_padded.n =
+              length-take_of_le w.if-is_padded.n w.tail_group-last.result (omega (w.tail_group-last.range-length, range.1)) in
+            let t : T ≡ encode a P = ap (λ k. take k w.tail_group-last.result) range.2 ∙ w.tail_group-last.ensures.value in
+            let lp =
+              last-put a F.output.old w.borrow.new F.position F.wrapped F.width F.ending F.left T P w.put_group.result
+              w.in-Some.field-0 t fine (omega (lenT, range.0)) (omega (lenT, range.1)) inv.inside inv.ascii
+              w.put_group.ensures.value w.in-Some.is in
+            let e1 : W ≡ take w.in-Some.field-0.0 w.borrow.new =
+              ap (λ o. take J.at o) (w.output-is ∙ w.end-value) ∙ ap (λ k. take k w.borrow.new) w.at-is in
+            (w.in-Some.field-0.1,
+             lp.0 ∙ ap (λ t. some (cursor (length F.output.old) t F.wrapped F.width F.ending w.in-Some.field-0.1)) (sym e1))
+        | inr w ↦
+            let z : F.block_len ≡ 0 = omega w.if-block_len-gt0.is in
+            (F.left, rw (z, w.at-is, w.output-is) refl)
+      ] in
+    let main : elim (put_text C0 (encode a P)) [
+        | some c ↦ (X ≡ c.text) × (length R1 ≡ c.room - length c.text) × (F.output.new ≡ c.text ++ N)
+        | none ↦ ⊥
+      ] = rw pt.1 (x-is, lr, back) in
+    rw known.fields_of-self.is main
+
+pub encoder-impl-Encoder-o-E-finish_with_remaining-from_utf8_unchecked-requires {𝓁}
+    : needs.encoder-impl-Encoder-o-E-finish_with_remaining-from_utf8_unchecked-requires-goal {𝓁}
+encoder-impl-Encoder-o-E-finish_with_remaining-from_utf8_unchecked-requires generics known =
+    let a = generics.E-Encoding.alpha in
+    let F = known.fields_of-self in
+    let inv = known.invariant_of-self in
+    let P = take F.block_len F.block in
+    let J = known.if-block_len-gt0 in
+    let fine : AreBytes P = bytes-take F.block_len F.block (each_byte F.block known.ranges-fields_of-self.self-block-items) in
+    let y-is : known.split_at_mut-front.result.0.old ≡ take J.at J.output = known.split_at_mut-front.ensures.front in
+    elim J.branch [
+      | inl w ↦
+          let T = take w.if-is_padded.n w.tail_group-last.result in
+          let range : (0 < w.if-is_padded.n) × (w.if-is_padded.n ≤ 4) × (w.if-is_padded.n ≡ encoded_len a.padded F.block_len) =
+            elim w.if-is_padded.branch [
+              | inl v ↦
+                  let p : a.padded ≡ true = sym w.is_padded.ensures.value ∙ v.if-is_padded.is in
+                  rw p (omega (v.n-is), omega (v.n-is), omega (v.n-is, w.if-block_len-gt0.is, inv.short))
+              | inr v ↦
+                  let p : a.padded ≡ false = sym w.is_padded.ensures.value ∙ v.if-is_padded.is in
+                  let cases : (F.block_len ≡ 1) ⊎ (F.block_len ≡ 2) = omega (w.if-block_len-gt0.is, inv.short) in
+                  elim cases [
+                    | inl e ↦ rw (p, e) (omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e))
+                    | inr e ↦ rw (p, e) (omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e), omega (v.n-is, v.n.is, e))
+                  ]
+            ] in
+          let lenT : length T ≡ w.if-is_padded.n =
+            length-take_of_le w.if-is_padded.n w.tail_group-last.result (omega (w.tail_group-last.range-length, range.1)) in
+          let t : T ≡ encode a P = ap (λ k. take k w.tail_group-last.result) range.2 ∙ w.tail_group-last.ensures.value in
+          let lp =
+            last-put a F.output.old w.borrow.new F.position F.wrapped F.width F.ending F.left T P w.put_group.result
+            w.in-Some.field-0 t fine (omega (lenT, range.0)) (omega (lenT, range.1)) inv.inside inv.ascii
+            w.put_group.ensures.value w.in-Some.is in
+          let e1 : known.split_at_mut-front.result.0.old ≡ take w.in-Some.field-0.0 w.borrow.new =
+            y-is ∙ ap (λ o. take J.at o) (w.output-is ∙ w.end-value) ∙ ap (λ k. take k w.borrow.new) w.at-is in
+          rw e1 (utf8_of_ascii _ lp.1)
+      | inr w ↦
+          let e1 : known.split_at_mut-front.result.0.old ≡ take F.position F.output.old =
+            y-is ∙ ap (λ o. take J.at o) w.output-is ∙ ap (λ k. take k F.output.old) w.at-is in
+          rw e1 (utf8_of_ascii _ inv.ascii)
+    ]
+
+-- ---- Decoder
+
+pub decoder-impl-Decoder-i-E-decode_to_end-zeros-init {𝓁} : needs.decoder-impl-Decoder-i-E-decode_to_end-zeros-init-goal {𝓁}
+decoder-impl-Decoder-i-E-decode_to_end-zeros-init generics known =
+    let s = known.len-start_len.ensures.value in
+    let B = known.args.buf.old in
+    (omega, s, omega (known.if-remaining_len-start_len.is), omega s,
+     rw s (take_of_length-le B {i = length B} (omega)), refl, refl, refl)
+
+pub decoder-impl-Decoder-i-E-decode_to_end-zeros-preserved {𝓁} : needs.decoder-impl-Decoder-i-E-decode_to_end-zeros-preserved-goal {𝓁}
+decoder-impl-Decoder-i-E-decode_to_end-zeros-preserved generics known =
+    let inv = known.zeros.invariant in
+    let B = known.zeros.buf in
+    let pe : known.borrow-push.new ≡ B ++ [ 0 ] = known.push.ensures.value in
+    rw (pe, known.k.is)
+      (omega (inv.0, known.zeros-test.is), inv.1, inv.2,
+       omega (length-append B [ 0 ], inv.3),
+       take-append_of_le known.len-start_len.result B [ 0 ] (omega inv.3) ∙ inv.4,
+       inv.5, inv.6, inv.7)

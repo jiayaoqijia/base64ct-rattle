@@ -1,0 +1,432 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The trait `Encoding`: the crate's `Alphabet`, which each encoding implements, and its `Encoding`, whose functions
+//! are the same for every alphabet.
+
+use crate::{Error, InvalidEncodingError, InvalidLengthError};
+
+ghost { from Rattle.core.specs.Traits.Cmp use text_eq };
+ghost { from native.List use drop, take };
+
+/// `=`.
+pub(crate) const PAD: u8 = 0x3d;
+
+/// 1 for `=`, and 0 for every other character, with the crate's arithmetic.
+#[inline(always)]
+fn is_pad(input: u8) -> u16
+    ensures { result ≡ specs.is_pad input }
+{
+    let c = input as u16;
+    ((0x3cu16.wrapping_sub(c) & c.wrapping_sub(0x3e)) >> 8) & 1
+}
+
+/// How many bytes `n` characters stand for: the crate's `decoded_len`.
+#[inline(always)]
+pub(crate) fn decoded_len(n: usize) -> usize
+    ensures { result ≡ specs.decoded_len n }
+{
+    let k = n / 4;
+    let l = n - 4 * k;
+    3 * k + (3 * l) / 4
+}
+
+/// How long the text of `n` bytes is, or nothing if `4 * n` doesn't fit in a `usize`: the crate's
+/// `encoded_len_inner`.
+#[inline(always)]
+fn encoded_len_inner(n: usize, padded: bool) -> Option<usize>
+    ensures { result ≡ cond (specs.countable n) (Some (specs.encoded_len padded n)) None }
+{
+    if n > usize::MAX / 4 {
+        return None;
+    }
+    let q = n * 4;
+    if padded {
+        Some((q / 3 + 3) / 4 * 4)
+    } else if q % 3 != 0 {
+        Some(q / 3 + 1)
+    } else {
+        Some(q / 3)
+    }
+}
+
+/// Writes the first `n` characters of a group at `at`.
+#[inline(always)]
+pub(crate) fn put(dst: &mut [u8], at: usize, group: [u8; 4], n: usize)
+    requires { (n ≤ 4) × (at + n ≤ length dst.old) }
+    ensures { dst.new ≡ take at dst.old ++ take n group ++ drop (at + n) dst.old }
+{
+    let mut k = 0;
+    'chars: while k < n {
+        dst[at + k] = group[k];
+        k += 1;
+    }
+}
+
+/// An encoding: an alphabet, and the functions that write and read its text.
+///
+/// Contracts see an encoding by its alphabet `alpha`, as `specs/Lib.antt` defines it.
+pub trait Encoding: Drop {
+    ghost alpha: { specs.Alphabet };
+
+    /// The character of a value below 64.
+    fn encode_6bits(src: u16) -> u8
+        requires { src < 64 }
+        ensures { result ≡ alpha.sym src };
+
+    /// The value of a character, or 0xFFFF if it is none of the alphabet.
+    fn decode_6bits(src: u8) -> u16
+        ensures { result ≡ specs.wide (alpha.value src) };
+
+    /// Whether the text is padded with `=` to whole groups of four.
+    fn is_padded() -> bool
+        ensures { result ≡ alpha.padded };
+
+    /// Whether the low bits of a byte come first.
+    fn is_lsb() -> bool
+        ensures { result ≡ alpha.lsb };
+
+    /// The four characters of three bytes.
+    #[inline(always)]
+    final fn encode_3bytes(b0: u8, b1: u8, b2: u8) -> [u8; 4]
+        ensures { result ≡ specs.quad Self-Encoding.alpha b0 b1 b2 }
+    {
+        let x0 = b0 as u16;
+        let x1 = b1 as u16;
+        let x2 = b2 as u16;
+        if Self::is_lsb() {
+            [
+                Self::encode_6bits(x0 & 63),
+                Self::encode_6bits(((x1 << 2) | (x0 >> 6)) & 63),
+                Self::encode_6bits(((x2 << 4) | (x1 >> 4)) & 63),
+                Self::encode_6bits(x2 >> 2),
+            ]
+        } else {
+            [
+                Self::encode_6bits(x0 >> 2),
+                Self::encode_6bits(((x0 << 4) | (x1 >> 4)) & 63),
+                Self::encode_6bits(((x1 << 2) | (x2 >> 6)) & 63),
+                Self::encode_6bits(x2 & 63),
+            ]
+        }
+    }
+
+    /// The three bytes of four characters, and 1 if one of them is none of the alphabet, else 0. Then the bytes are
+    /// scrap.
+    #[inline(always)]
+    final fn decode_3bytes(c0: u8, c1: u8, c2: u8, c3: u8) -> ([u8; 3], u16)
+        ensures {
+            (result.1 ≡ cond (specs.all_some Self-Encoding.alpha [ c0, c1, c2, c3 ]) 0 1)
+            × (result.1 ≡ 0 → result.0 ≡ specs.eights Self-Encoding.alpha.lsb
+                (specs.six Self-Encoding.alpha c0) (specs.six Self-Encoding.alpha c1)
+                (specs.six Self-Encoding.alpha c2) (specs.six Self-Encoding.alpha c3))
+        }
+    {
+        let v0 = Self::decode_6bits(c0);
+        let v1 = Self::decode_6bits(c1);
+        let v2 = Self::decode_6bits(c2);
+        let v3 = Self::decode_6bits(c3);
+        let bytes = if Self::is_lsb() {
+            [
+                ((v0 | ((v1 & 0x3) << 6)) & 0xff) as u8,
+                (((v1 >> 2) | ((v2 & 0xf) << 4)) & 0xff) as u8,
+                (((v2 >> 4) | (v3 << 2)) & 0xff) as u8,
+            ]
+        } else {
+            [
+                (((v0 << 2) | (v1 >> 4)) & 0xff) as u8,
+                (((v1 << 4) | (v2 >> 2)) & 0xff) as u8,
+                (((v2 << 6) | v3) & 0xff) as u8,
+            ]
+        };
+        (bytes, ((v0 | v1 | v2 | v3) >> 8) & 1)
+    }
+
+    /// Writes the text of `src` to the start of `dst`, and gives that part of `dst` as a `&str`. The rest of `dst`
+    /// stays as it was. If `dst` is too short, then the error is `InvalidLengthError`, and nothing is written.
+    final fn encode<'a>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a str, InvalidLengthError>
+        ensures {
+            cond (specs.countable (length src.now)
+                && leb (specs.encoded_len Self-Encoding.alpha.padded (length src.now)) (length dst.old))
+              ((elim result [ Ok text ↦ text.now ≡ specs.encode Self-Encoding.alpha src.now | Err _ ↦ ⊥ ])
+                × (dst.new ≡ specs.encode Self-Encoding.alpha src.now
+                    ++ drop (specs.encoded_len Self-Encoding.alpha.padded (length src.now)) dst.old))
+              ((result ≡ Err tt) × (dst.new ≡ dst.old))
+        }
+    {
+        let padded = Self::is_padded();
+        let elen = match encoded_len_inner(src.len(), padded) {
+            Some(v) => v,
+            None => return Err(InvalidLengthError),
+        };
+        if elen > dst.len() {
+            return Err(InvalidLengthError);
+        }
+        write_text::<Self>(src, dst, elen);
+        let whole: &'a [u8] = dst;
+        Ok(unsafe { core::str::from_utf8_unchecked(whole.split_at(elen).0) })
+    }
+
+    /// The text of the bytes, in a new `String`. It panics if `4 * input.len()` doesn't fit in a `usize`.
+    final fn encode_string(input: &[u8]) -> String
+        ensures { result ≡ specs.encode Self-Encoding.alpha input.now }
+        spec {
+            λ run. total_if (λ call _. bounds-end call)
+                (λ call input. panics_only_if (bounds-panic call ⊎ (specs.countable (length input.now) ≡ false)))
+                requires run ensures
+        }
+    {
+        let elen = match encoded_len_inner(input.len(), Self::is_padded()) {
+            Some(v) => v,
+            None => panic!("input is too big"),
+        };
+        let mut dst = vec![0u8; elen];
+        write_text::<Self>(input, dst.as_mut_slice(), elen);
+        unsafe { String::from_utf8_unchecked(dst) }
+    }
+
+    /// How long the text of the bytes is, or 0 if `4 * bytes.len()` doesn't fit in a `usize`.
+    #[inline]
+    final fn encoded_len(bytes: &[u8]) -> usize
+        ensures {
+            result ≡ cond (specs.countable (length bytes.now))
+              (specs.encoded_len Self-Encoding.alpha.padded (length bytes.now)) 0
+        }
+    {
+        match encoded_len_inner(bytes.len(), Self::is_padded()) {
+            Some(v) => v,
+            None => 0,
+        }
+    }
+
+    /// Reads the text into the start of `dst`, and gives that part of `dst`: anything that can be seen as bytes.
+    #[inline]
+    final fn decode<'a, T: AsRef<[u8]> + Copy>(src: T, dst: &'a mut [u8]) -> Result<&'a [u8], Error>
+        ensures {
+            (text : List ℕ) × T-AsSlice.as_ref_gives src text
+            × elim (specs.decode Self-Encoding.alpha (length dst.old) text) [
+              | Ok bytes ↦ (elim result [ Ok out ↦ out.now ≡ bytes | Err _ ↦ ⊥ ])
+                  × (dst.new ≡ bytes ++ drop (length bytes) dst.old)
+              | Err error ↦ result ≡ Err error
+            ]
+            × (length dst.new ≡ length dst.old)
+            × (drop (specs.written Self-Encoding.alpha (length dst.old) text) dst.new
+               ≡ drop (specs.written Self-Encoding.alpha (length dst.old) text) dst.old)
+        }
+    {
+        decode_into::<Self>(src.as_ref(), dst)
+    }
+
+    /// Reads the text in `buf` into the start of `buf` itself, and gives that part. The rest of `buf` stays as it
+    /// was. Unlike `decode`, it doesn't check the bits of the last character that no byte uses: it takes every text
+    /// whose characters are of the alphabet, with a right length and padding, and then gives the same bytes as
+    /// `decode` would with those bits cleared. Otherwise the error is `InvalidEncodingError`, and the
+    /// bytes of the whole groups of four, written before, hold scrap.
+    final fn decode_in_place(buf: &mut [u8]) -> Result<&[u8], InvalidEncodingError>
+        ensures {
+            elim (specs.decode_lax Self-Encoding.alpha buf.old) [
+              | Some bytes ↦ (elim result [ Ok out ↦ out.now ≡ bytes | Err _ ↦ ⊥ ])
+                  × (buf.new ≡ bytes ++ drop (length bytes) buf.old)
+              | None ↦ result ≡ Err tt
+            ]
+        }
+        ensures kept {
+            (length buf.new ≡ length buf.old)
+            × (drop (specs.written_in_place Self-Encoding.alpha buf.old) buf.new
+               ≡ drop (specs.written_in_place Self-Encoding.alpha buf.old) buf.old)
+        }
+    {
+        if Self::is_padded() && buf.len() % 4 != 0 {
+            return Err(InvalidEncodingError);
+        }
+        let (len, pad_err) = unpadded::<Self>(&*buf);
+        let dlen = decoded_len(len);
+        let full = len / 4;
+        let mut err = pad_err;
+        let mut i = 0;
+        // Group `i` is read at `4 * i` before its bytes are written at `3 * i`, below what is left to read.
+        'blocks: while i < full {
+            let (bytes, e) = Self::decode_3bytes(buf[4 * i], buf[4 * i + 1], buf[4 * i + 2], buf[4 * i + 3]);
+            put(buf, 3 * i, [bytes[0], bytes[1], bytes[2], 0], 3);
+            err |= e;
+            i += 1;
+        }
+        let (last, e) = decode_rest::<Self>(&*buf, 4 * full, len - 4 * full);
+        err |= e;
+        if err != 0 {
+            return Err(InvalidEncodingError);
+        }
+        put(buf, 3 * full, [last[0], last[1], last[2], 0], dlen - 3 * full);
+        let whole: &[u8] = buf;
+        Ok(whole.split_at(dlen).0)
+    }
+
+    /// The bytes of the text, in a new vector.
+    final fn decode_vec(input: &str) -> Result<Vec<u8>, Error>
+        ensures {
+            elim (specs.decode Self-Encoding.alpha (specs.decoded_len (length input.now)) input.now) [
+              | Ok bytes ↦ result ≡ Ok bytes
+              | Err error ↦ result ≡ Err error
+            ]
+        }
+    {
+        let mut output = vec![0u8; decoded_len(input.len())];
+        let len = match decode_into::<Self>(input.as_bytes(), output.as_mut_slice()) {
+            Ok(out) => out.len(),
+            Err(error) => return Err(error),
+        };
+        if len <= output.len() {
+            output.truncate(len);
+            Ok(output)
+        } else {
+            Err(Error::InvalidLength)
+        }
+    }
+}
+
+/// Reads the text into the start of `dst`, and gives that part of `dst`, as the crate's `decode` does.
+///
+/// A text of a padded encoding has to have a length that four divides, or else the error is `InvalidEncoding`.
+/// Then `dst` has to have room for its bytes, or else the error is `InvalidLength`. In both cases nothing is
+/// written. Otherwise the bytes are written, and the text has to be the one that `encode` writes for them, or
+/// else the error is `InvalidEncoding`, and those first bytes of `dst` hold scrap.
+fn decode_into<'a, E: Encoding>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a [u8], Error>
+    ensures {
+        elim (specs.decode E-Encoding.alpha (length dst.old) src.now) [
+          | Ok bytes ↦ (elim result [ Ok out ↦ out.now ≡ bytes | Err _ ↦ ⊥ ])
+              × (dst.new ≡ bytes ++ drop (length bytes) dst.old)
+          | Err error ↦ result ≡ Err error
+        ]
+    }
+    ensures kept {
+        (length dst.new ≡ length dst.old)
+        × (drop (specs.written E-Encoding.alpha (length dst.old) src.now) dst.new
+           ≡ drop (specs.written E-Encoding.alpha (length dst.old) src.now) dst.old)
+    }
+{
+    if E::is_padded() && src.len() % 4 != 0 {
+        return Err(Error::InvalidEncoding);
+    }
+    let (len, pad_err) = unpadded::<E>(src);
+    let dlen = decoded_len(len);
+    if dlen > dst.len() {
+        return Err(Error::InvalidLength);
+    }
+    let full = len / 4;
+    let mut err = pad_err;
+    let mut i = 0;
+    'blocks: while i < full {
+        let (bytes, e) = E::decode_3bytes(src[4 * i], src[4 * i + 1], src[4 * i + 2], src[4 * i + 3]);
+        put(dst, 3 * i, [bytes[0], bytes[1], bytes[2], 0], 3);
+        err |= e;
+        i += 1;
+    }
+    let (last, e) = decode_rest::<E>(src, 4 * full, len - 4 * full);
+    err |= e;
+    put(dst, 3 * full, [last[0], last[1], last[2], 0], dlen - 3 * full);
+    if err != 0 {
+        return Err(Error::InvalidEncoding);
+    }
+    let whole: &'a [u8] = dst;
+    let out = whole.split_at(dlen).0;
+    if last_block_matches::<E>(src, out) {
+        Ok(out)
+    } else {
+        Err(Error::InvalidEncoding)
+    }
+}
+
+/// How long the text is without its padding, and the crate's error for padding that doesn't agree with itself: a
+/// last `=` alone after a character that is no `=`, such as `ab=c`, is refused.
+fn unpadded<E: Encoding>(src: &[u8]) -> (usize, u16)
+    ensures {
+        (result.0 ≡ length (specs.unpad E-Encoding.alpha src.now))
+        × (result.1 ≡ cond (not E-Encoding.alpha.padded || specs.pad_ok src.now) 0 1)
+    }
+{
+    let n = src.len();
+    if !E::is_padded() || n < 2 {
+        return (n, 0);
+    }
+    let p0 = is_pad(src[n - 2]);
+    let p1 = is_pad(src[n - 1]);
+    let count = p0 + p1;
+    let err = if count == 1 { p1 ^ 1 } else { 0 };
+    (n - count as usize, err)
+}
+
+/// Reads the last group, of `rem` characters at `at`, filled up with `A` as in the crate. The error is 1 if a
+/// character is none of the alphabet or if the group has just one character.
+fn decode_rest<E: Encoding>(src: &[u8], at: usize, rem: usize) -> ([u8; 3], u16)
+    requires { (rem ≤ 3) × (at + rem ≤ length src.now) }
+    ensures {
+        (result.1 ≡ cond (specs.all_some E-Encoding.alpha (take rem (drop at src.now)) && not (eqb rem 1)) 0 1)
+        × (result.1 ≡ 0 → take (3 * rem / 4) result.0 ≡ specs.raw E-Encoding.alpha (take rem (drop at src.now)))
+    }
+{
+    let c0 = if rem > 0 { src[at] } else { 0x41 };
+    let c1 = if rem > 1 { src[at + 1] } else { 0x41 };
+    let c2 = if rem > 2 { src[at + 2] } else { 0x41 };
+    let (bytes, e) = E::decode_3bytes(c0, c1, c2, 0x41);
+    let short: u16 = if rem == 1 { 1 } else { 0 };
+    (bytes, e | short)
+}
+
+/// The crate's `validate_last_block`: whether the last group of the text is the one that `encode` writes for
+/// the last bytes. The characters are compared without a branch on them.
+fn last_block_matches<E: Encoding>(encoded: &[u8], decoded: &[u8]) -> bool
+    requires { length decoded.now ≤ 3 * length encoded.now }
+    ensures {
+        result ≡ specs.last_matches E-Encoding.alpha encoded.now decoded.now
+    }
+{
+    if encoded.is_empty() && decoded.is_empty() {
+        return true;
+    }
+    let enc_start = (encoded.len().saturating_sub(1) / 4) * 4;
+    let dec_start = (decoded.len().saturating_sub(1) / 3) * 3;
+    let block = decoded.split_at(dec_start).1;
+    let mut buf = [0u8; 4];
+    let n = match E::encode(block, &mut buf) {
+        Ok(text) => text.len(),
+        Err(_) => return false,
+    };
+    let tail = encoded.len() - enc_start;
+    let m = if n < tail { n } else { tail };
+    let mut acc: u8 = 0;
+    let mut t = 0;
+    'chars: while t < m {
+        acc |= buf[t] ^ encoded[enc_start + t];
+        t += 1;
+    }
+    acc == 0
+}
+
+/// Writes the text of `src`, `elen` characters long, to the start of `dst`.
+fn write_text<E: Encoding>(src: &[u8], dst: &mut [u8], elen: usize)
+    requires {
+        (elen ≡ specs.encoded_len E-Encoding.alpha.padded (length src.now)) × (elen ≤ length dst.old)
+    }
+    ensures { dst.new ≡ specs.encode E-Encoding.alpha src.now ++ drop elen dst.old }
+{
+    let padded = E::is_padded();
+    let full = src.len() / 3;
+    let mut i = 0;
+    'blocks: while i < full {
+        let quad = E::encode_3bytes(src[3 * i], src[3 * i + 1], src[3 * i + 2]);
+        put(dst, 4 * i, quad, 4);
+        i += 1;
+    }
+    // The length is public, so the last group may branch on it.
+    let rem = src.len() - 3 * full;
+    let b0 = if rem > 0 { src[3 * full] } else { 0 };
+    let b1 = if rem > 1 { src[3 * full + 1] } else { 0 };
+    let quad = E::encode_3bytes(b0, b1, 0);
+    let last = if padded {
+        let c2 = if rem == 1 { PAD } else { quad[2] };
+        [quad[0], quad[1], c2, PAD]
+    } else {
+        quad
+    };
+    put(dst, 4 * full, last, elen - 4 * full);
+}

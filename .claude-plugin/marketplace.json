@@ -1,0 +1,15 @@
+{
+  "name": "base64ct-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use base64ct-rattle, proved Base64 encoding and decoding in the style of the RustCrypto crate base64ct, in eight alphabets and in PEM-style lines: the exact text, the exact bytes, and exactly which texts are refused.",
+  "plugins": [
+    {
+      "name": "base64ct-rattle",
+      "source": "./",
+      "description": "Use base64ct-rattle, proved Base64 encoding and decoding in the style of the RustCrypto crate base64ct, in eight alphabets and in PEM-style lines: the exact text, the exact bytes, and exactly which texts are refused."
+    }
+  ]
+}

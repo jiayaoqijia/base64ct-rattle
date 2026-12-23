@@ -1,0 +1,44 @@
+// Copyright 2026 The base64ct-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The ends of lines, for wrapped text.
+
+/// A line ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LineEnding {
+    /// `\r`
+    CR,
+    /// `\n`
+    LF,
+    /// `\r\n`
+    CRLF,
+}
+
+impl Default for LineEnding {
+    /// `\n`, the ending of Linux, the one target of Rattle.
+    fn default() -> LineEnding
+    {
+        LineEnding::LF
+    }
+}
+
+impl LineEnding {
+    /// The bytes of the ending.
+    pub fn as_bytes(self) -> &'static [u8]
+        ensures { result.now ≡ specs.ending_bytes self }
+    {
+        match self {
+            LineEnding::CR => b"\r",
+            LineEnding::LF => b"\n",
+            LineEnding::CRLF => b"\r\n",
+        }
+    }
+
+    /// How many bytes the ending has.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(self) -> usize
+        ensures { result ≡ length (specs.ending_bytes self) }
+    {
+        self.as_bytes().len()
+    }
+}

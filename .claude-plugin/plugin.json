@@ -1,0 +1,12 @@
+{
+  "name": "base64ct-rattle",
+  "version": "0.1.0",
+  "description": "Use base64ct-rattle, proved Base64 encoding and decoding in the style of the RustCrypto crate base64ct, in eight alphabets and in PEM-style lines: the exact text, the exact bytes, and exactly which texts are refused.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/base64ct-rattle",
+  "repository": "https://github.com/jiayaoqijia/base64ct-rattle"
+}
